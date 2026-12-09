@@ -230,7 +230,8 @@ namespace ExtraLimb.Experiment
             ring = layout.Compute(eyes, calibration.Height, calibration.ShoulderWidth);
             placed = true;
             // 可動域から軸ごとのゲインを決めるときの、ターゲットの位置と触れる球の半径（LimbSession.useRangeCalibration がオフなら使われない）
-            session?.SetTaskTargets(ring.targets, layout.probeRadius);
+            // 左右の追加肢で受け持つときの正中と右も渡す（2026-12-09）
+            session?.SetTaskTargets(ring.targets, layout.probeRadius, ring.center, ring.right);
             BuildVisuals();
             ReportRing("place");
             if (hidePracticeBoardWhenPlaced && practiceBoard != null && practiceBoard.Visible) practiceBoard.Visible = false;

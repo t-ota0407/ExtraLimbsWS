@@ -633,7 +633,7 @@ MonoBehaviour:
       hand: 0
       pressThreshold: 0.6
       releaseThreshold: 0.4
-  inputSites: 0b00000009000000050000000d000000
+  inputSites: 0b0000000900000005000000
   mappingPresets: []
   mappingPresetResourcePath: ExtraLimbMappings
   createGraspRig: 1
@@ -646,6 +646,8 @@ MonoBehaviour:
   useRangeCalibration: 1
   reachFraction: 0.8
   restOutsideMargin: 0.05
+  splitTargetsBySide: 1
+  sideOverlapCm: 5
 --- !u!4 &918290515
 Transform:
   m_ObjectHideFlags: 0
@@ -725,6 +727,7 @@ MonoBehaviour:
     countdown: 3
     segmentSeconds: 60
     interludeMessageSeconds: 3
+  trackerCount: 6
   restartRecordingWithParticipant: 1
   startMode: 0
   designFileName: experiment_design.json

@@ -66,13 +66,16 @@ namespace ExtraLimb.Experiment
     /// 操作は実験者パネルとホットキー（PageDown / PageUp、Enter、Esc、R、数字キー）から呼ぶ。
     /// <para>
     /// モード（WorkshopMode、2026-11-12）：デモでは提示順を使わず、今の設定のままの練習（リーチング課題）だけを行う。
-    /// 実験では、生やす位置 × 入力部位の12条件（入力部位ごとの型は ExperimentDesign で1つ）を提示順どおりに進める。
+    /// 実験では、生やす位置 × 入力部位の条件（入力部位ごとの型は ExperimentDesign で1つ）を提示順どおりに進める。
+    /// 2026-12-09 から入力部位は足首・膝・肩の3つ（肘を外した）で9条件・3ブロック。
     /// 実験モードに入ると記録を始め、読み込んである条件の設定に戻す。
     /// </para>
     /// <para>
     /// 追加肢は左右2本（2026-11-13）。条件の入力部位（右の部位で持つ）で右の追加肢を、左の同じ部位で左の追加肢を動かし、
-    /// 左の設定は右を鏡に写す（LimbSession.MirrorLeftFromRight）。トラッカーは4台で、前半2ブロックの部位（左右）に付けておき、
-    /// 3つ目のブロックの前の休憩で後半2ブロックの部位に付け替える（TrackerSwaps・SwapTrackers）。
+    /// 左の設定は右を鏡に写す（LimbSession.MirrorLeftFromRight）。トラッカーは trackerCount 台（2026-12-09 から6台：左右の肩・膝・足首）。
+    /// 全部の入力部位の左右が台数に収まれば最初に全部を付けて確認し、付け替えない。収まらなければ、提示順の順に台数に収まるブロックの組ごとに付け、
+    /// 次の組の前の休憩で付け替える（TrackerGroups・TrackerSwaps。2026-11-13〜12-08 は4台で、3つ目のブロックの前に付け替えていた）。
+    /// 実験モードでは左右どちらの入力も必須（2026-12-09）。左のトラッカーなしで右だけで行うのはデモモードだけ。
     /// </para>
     /// <para>
     /// 間違いを防ぐ仕組み（2026-11-15）：
@@ -107,6 +110,8 @@ namespace ExtraLimb.Experiment
         [Tooltip("課題（IConditionTask）。空ならシーンから探す（Step 5-1 のリーチング課題）")]
         [SerializeField] MonoBehaviour taskTarget;
         [SerializeField] TrialTiming timing = new TrialTiming();
+        [SerializeField, Tooltip("参加者に付けておくトラッカーの台数。全部の入力部位の左右が収まれば、最初に全部を確認して付け替えない（2026-12-09 から6台）")]
+        int trackerCount = 6;
         [Tooltip("提示順を作ったとき、記録を参加者IDの名前のフォルダで始め直す")]
         [SerializeField] bool restartRecordingWithParticipant = true;
         [Tooltip("再生を始めたときのモード。デモなら記録を自動で始めない（実験モードに切り替えたときに始める）")]
@@ -672,7 +677,85 @@ namespace ExtraLimb.Experiment
         // ---- トラッカーの付け替え（4台を左右2部位ずつ） ----
 
         /// <summary>ブロック b（0 始まり）の入力部位（右の部位）。提示順がなければ Unknown。</summary>
-        public BodySite BlockSite(int block)
+        public BodySite BlockSite(int block) => BlockSite(plan, block);
+
+        /// <summary>参加者に付けておくトラッカーの台数（2026-12-09 から6台）。</summary>
+        public int TrackerCount => trackerCount;
+
+        /// <summary>最初に付けるトラッカーの部位（最初の組のブロックの部位の左右）。</summary>
+        public IReadOnlyList<BodySite> FirstTrackerSites
+        {
+            get
+            {
+                var groups = TrackerGroups(plan, trackerCount);
+                return groups.Count > 0 ? GroupSites(plan, groups[0]) : new List<BodySite>();
+            }
+        }
+
+        /// <summary>
+        /// 休憩で付け替える組（前の組の部位 → 次の組の部位。左右それぞれ）。全部の部位が台数に収まるとき（6台で3部位）は空。
+        /// </summary>
+        public IReadOnlyList<(BodySite from, BodySite to)> TrackerSwaps
+        {
+            get
+            {
+                var swaps = new List<(BodySite, BodySite)>();
+                var groups = TrackerGroups(plan, trackerCount);
+                for (int g = 1; g < groups.Count; g++)
+                {
+                    var from = GroupSites(plan, groups[g - 1]);
+                    var to = GroupSites(plan, groups[g]);
+                    for (int i = 0; i < Math.Min(from.Count, to.Count); i++) swaps.Add((from[i], to[i]));
+                }
+                return swaps;
+            }
+        }
+
+        /// <summary>
+        /// ブロックを、トラッカーを付けておく組に分ける（2026-12-09）。提示順の順に、部位の左右がトラッカーの台数に収まる間は同じ組にする。
+        /// 全部が収まれば組は1つで付け替えない（6台で足首・膝・肩）。4台で4部位なら、前半2ブロックと後半2ブロックの2組になる。
+        /// </summary>
+        public static List<List<int>> TrackerGroups(ConditionPlan plan, int trackerCount)
+        {
+            var groups = new List<List<int>>();
+            if (plan == null) return groups;
+            int capacity = Math.Max(2, trackerCount);
+            var current = new List<int>();
+            var sites = new HashSet<BodySite>();
+            for (int block = 0; block < plan.BlockCount; block++)
+            {
+                var site = BlockSite(plan, block);
+                if (site == BodySite.Unknown) continue;
+                int added = (sites.Contains(site) ? 0 : 1) + (sites.Contains(BodySites.Mirror(site)) ? 0 : 1);
+                if (current.Count > 0 && sites.Count + added > capacity)
+                {
+                    groups.Add(current);
+                    current = new List<int>();
+                    sites.Clear();
+                }
+                current.Add(block);
+                sites.Add(site);
+                sites.Add(BodySites.Mirror(site));
+            }
+            if (current.Count > 0) groups.Add(current);
+            return groups;
+        }
+
+        // 組のブロックの部位の左右（右、左の順）
+        static List<BodySite> GroupSites(ConditionPlan plan, List<int> blocks)
+        {
+            var sites = new List<BodySite>();
+            foreach (int block in blocks)
+            {
+                var site = BlockSite(plan, block);
+                if (site == BodySite.Unknown || sites.Contains(site)) continue;
+                sites.Add(site);
+                sites.Add(BodySites.Mirror(site));
+            }
+            return sites;
+        }
+
+        static BodySite BlockSite(ConditionPlan plan, int block)
         {
             if (plan == null) return BodySite.Unknown;
             foreach (var condition in plan.conditions)
@@ -680,43 +763,23 @@ namespace ExtraLimb.Experiment
             return BodySite.Unknown;
         }
 
-        /// <summary>最初に付けるトラッカーの部位（前半2ブロックの部位の左右）。</summary>
-        public IReadOnlyList<BodySite> FirstTrackerSites => TrackerSites(0, 1);
-
-        /// <summary>3つ目のブロックの前に付け替える組（前半の部位 → 後半の部位。左右それぞれ）。4ブロックでなければ空。</summary>
-        public IReadOnlyList<(BodySite from, BodySite to)> TrackerSwaps
+        /// <summary>ブロック block（0 始まり）が入るトラッカーの組の番号（0 始まり。提示順がなければ -1）。1以上なら、その組の前に付け替える。</summary>
+        public int TrackerGroupOf(int block)
         {
-            get
-            {
-                var swaps = new List<(BodySite, BodySite)>();
-                if (plan == null || plan.BlockCount != 4) return swaps;
-                for (int i = 0; i < 2; i++)
-                {
-                    var from = BlockSite(i);
-                    var to = BlockSite(i + 2);
-                    swaps.Add((from, to));
-                    swaps.Add((BodySites.Mirror(from), BodySites.Mirror(to)));
-                }
-                return swaps;
-            }
+            var groups = TrackerGroups(plan, trackerCount);
+            for (int g = 0; g < groups.Count; g++)
+                if (groups[g].Contains(block)) return g;
+            return -1;
         }
 
-        List<BodySite> TrackerSites(int firstBlock, int secondBlock)
+        /// <summary>ブロック block（0 始まり）でトラッカーを付けておく部位（そのブロックが入る組の部位の左右。右、左の順）。</summary>
+        public IReadOnlyList<BodySite> TrackerSitesForBlock(int block)
         {
-            var sites = new List<BodySite>();
-            if (plan == null) return sites;
-            foreach (int block in new[] { firstBlock, secondBlock })
-            {
-                var site = BlockSite(block);
-                if (site == BodySite.Unknown) continue;
-                sites.Add(site);
-                sites.Add(BodySites.Mirror(site));
-            }
-            return sites;
+            var groups = TrackerGroups(plan, trackerCount);
+            foreach (var group in groups)
+                if (group.Contains(block)) return GroupSites(plan, group);
+            return new List<BodySite>();
         }
-
-        /// <summary>ブロック block（0 始まり）でトラッカーを付けておく部位（前半か後半の2ブロックの部位の左右。右、左の順）。</summary>
-        public IReadOnlyList<BodySite> TrackerSitesForBlock(int block) => block < 2 ? TrackerSites(0, 1) : TrackerSites(2, 3);
 
         // 次に行う条件（準備中・課題中なら今の条件）。なければ -1
         int UpcomingIndex => plan == null ? -1
@@ -739,18 +802,18 @@ namespace ExtraLimb.Experiment
         /// <summary>その部位を、トラッカーの確認で「トラッカーなし」にしたか（左だけ。右の追加肢だけで行う）。</summary>
         public bool IsTrackerSiteAbsent(BodySite site) => absentSites.Contains(site);
 
-        // 確認が済んだ部位：トラッカーを割り当てたか、トラッカーなしにした
-        bool IsTrackerSiteDone(BodySite site) => verifiedSites.Contains(site) || absentSites.Contains(site);
+        // 確認が済んだ部位：トラッカーを割り当てたか、トラッカーなしにした（トラッカーなしはデモモードだけ。実験モードでは確認し直してもらう）
+        bool IsTrackerSiteDone(BodySite site) => verifiedSites.Contains(site) || (!IsExperimentMode && absentSites.Contains(site));
 
         /// <summary>
         /// 左の追加肢を止めて右だけで行っているときの説明（左のトラッカーがない・追跡できない、または確認で「なし」にした）。なければ空。
-        /// 左のトラッカーがなくても始められる（右の追加肢だけで行う）。
+        /// デモモードだけ（実験モードでは左の入力も必須で、開始できない理由に出る。2026-12-09）。
         /// </summary>
         public string LeftLimbNote
         {
             get
             {
-                if (session == null) return "";
+                if (session == null || IsExperimentMode) return "";
                 foreach (var channel in session.Channels)
                     if (channel.Side == LimbSide.Left && channel.Active && !channel.IsInputValid)
                         return $"右の追加肢だけで行います。左の追加肢は止めています：{channel.StatusMessage}";
@@ -809,8 +872,11 @@ namespace ExtraLimb.Experiment
             return ordered;
         }
 
-        /// <summary>トラッカーの確認で、今は左の部位を確かめているか（「左はなし」で飛ばせる）。</summary>
-        public bool CanSkipLeftTrackers => trackerCheck.IsActive && BodySites.IsLeft(trackerCheck.CurrentSite);
+        /// <summary>
+        /// トラッカーの確認で、今は左の部位を確かめていて「左はなし」で飛ばせるか。デモモードだけ
+        /// （実験モードでは左右どちらの入力も必須なので飛ばさない。自動で飛ばすのもデモモードだけ。2026-12-09）。
+        /// </summary>
+        public bool CanSkipLeftTrackers => !IsExperimentMode && trackerCheck.IsActive && BodySites.IsLeft(trackerCheck.CurrentSite);
 
         /// <summary>
         /// 左のトラッカーを付けずに行う：確認の残りの左の部位を「トラッカーなし」として飛ばす。左の追加肢は止め、右の追加肢だけで行う。
@@ -991,6 +1057,8 @@ namespace ExtraLimb.Experiment
         // 今の可動域のキャリブレーションで測る部位と、前の向きを測るか・可動域の姿勢で兼ねるか
         BodySite rangePendingSite = BodySite.Unknown;
         bool rangeWithForward, rangeSharesForward;
+        // 左右を別々に測るか（左の追加肢の入力が左の同じ部位で、追跡できているとき。実験モードでは必ず。2026-12-09）
+        bool rangeBothSides;
         // 膝を伸ばす姿勢を記録するフレーム（前の向きを変えた後。待っていなければ −1）と、そのときに出す知らせ
         int rangeDeferredFrame = -1;
         string rangeDeferredMessage = "";
@@ -1042,7 +1110,7 @@ namespace ExtraLimb.Experiment
                     if (right && left) return ForwardExtendBothPrompt;
                     if (left) return ForwardExtendLeftPrompt;
                 }
-                return RangePrompt(pose);
+                return RangePrompt(pose, rangeRun.BothSides ? rangeRun.CurrentSide : RangeSide.Both);
             }
         }
 
@@ -1187,15 +1255,39 @@ namespace ExtraLimb.Experiment
                 if (!IsExperimentMode || plan == null || session == null || !session.UseRangeCalibration) return false;
                 if (IsRunning || phase == TrialPhase.Rating || IsRangeCalibrating) return false;
                 var site = RangeSite;
-                return RangeRecipes.Has(site) && session.RangeOf(site) == null;
+                return RangeRecipes.Has(site) && MissingRangeSites(site).Count > 0;
             }
         }
 
-        /// <summary>HMD に出す姿勢の案内。楽な姿勢では、課題の始めも同じ姿勢で止まることを添える。</summary>
-        public static string RangePrompt(RangePose pose)
+        /// <summary>
+        /// まだ測っていない部位（rightSite は右の部位）。実験モードでは左右とも、その部位そのもので測ってあること（2026-12-09）。
+        /// デモモードでは右だけでよい（左は右を鏡に写して使う）。
+        /// </summary>
+        public List<BodySite> MissingRangeSites(BodySite rightSite)
+        {
+            var missing = new List<BodySite>();
+            if (session == null || !RangeRecipes.Has(rightSite)) return missing;
+            rightSite = BodySites.OnSide(rightSite, left: false);
+            if (IsExperimentMode)
+            {
+                if (!session.HasOwnRange(rightSite)) missing.Add(rightSite);
+                if (!session.HasOwnRange(BodySites.Mirror(rightSite))) missing.Add(BodySites.Mirror(rightSite));
+            }
+            else if (session.RangeOf(rightSite) == null)
+            {
+                missing.Add(rightSite);
+            }
+            return missing;
+        }
+
+        /// <summary>
+        /// HMD に出す姿勢の案内。楽な姿勢では、課題の始めも同じ姿勢で止まることを添える。
+        /// 片側ずつ測るとき（side が Right・Left）は「右肩を…」のように側を名指しする（2026-12-09）。
+        /// </summary>
+        public static string RangePrompt(RangePose pose, RangeSide side = RangeSide.Both)
         {
             if (pose == null) return "";
-            return pose.neutral ? $"{pose.prompt}\n（課題の始めも、この姿勢で止まります）" : pose.prompt;
+            return pose.neutral ? $"{pose.prompt}\n（課題の始めも、この姿勢で止まります）" : RangeRecipes.PromptFor(pose, side);
         }
 
         /// <summary>
@@ -1216,6 +1308,12 @@ namespace ExtraLimb.Experiment
             string name = BodySiteNames.Japanese(site);
             if (!RangeRecipes.Has(site)) return Fail($"{name}は可動域を測りません（今のゲインのまま）");
             if (!PrimaryUses(site)) return Fail($"右の追加肢の入力を{name}にしてから始めてください（実験モードでは条件を読み込む：PgDn）");
+            // 左右を別々に測る：実験モードでは必ず（左の入力も必須）。デモでは左の入力を追跡できていれば
+            var leftChannel = LeftChannelFor(site);
+            if (IsExperimentMode && leftChannel == null)
+                return Fail($"左の追加肢の入力を{BodySiteNames.Japanese(BodySites.Mirror(site))}にしてから始めてください（条件を読み込む：PgDn）");
+            if (IsExperimentMode && !leftChannel.IsInputValid) return Fail($"左の追加肢の入力を追跡できていません：{leftChannel.StatusMessage}");
+            rangeBothSides = leftChannel != null && leftChannel.IsInputValid;
             rangeRun.Cancel();
             forwardStep = -1;
             forwardError = "";
@@ -1226,8 +1324,8 @@ namespace ExtraLimb.Experiment
             rangeWithForward = CanMeasureForward;
             rangeSharesForward = rangeWithForward && RangeRecipes.SharesForward(site);
             forwardBentRight = forwardBentLeft = LegSample.None;
-            Report(SessionEventTypes.RangeCalibration, "session", "start", "", site.ToString(),
-                $"可動域のキャリブレーションを始めました：{name}" +
+            Report(SessionEventTypes.RangeCalibration, "session", "start", rangeBothSides ? "both" : "right", site.ToString(),
+                $"可動域のキャリブレーションを始めました：{name}{(rangeBothSides ? "（左右を別々に）" : "（右だけ。左は右を鏡に写す）")}" +
                 (rangeSharesForward ? "（楽な姿勢と膝を伸ばす姿勢で、すねの振りの前の向きも測ります）"
                     : rangeWithForward ? "（始めにすねの振りで前の向きを測ります）"
                     : "（足首のトラッカーがないため、前の向きは今のまま）"));
@@ -1255,7 +1353,12 @@ namespace ExtraLimb.Experiment
             }
             // 測る姿勢は右の追加肢の型で決まる（膝の前後：並進なら「膝を前へ出す」、すねを振るなら「膝を伸ばす」）。
             // 前の向きも兼ねるときは、並進の型の膝でも膝を伸ばしてもらう（前の向きを測るためだけの姿勢）
-            rangeRun.Begin(site, session.Primary.Config.axisMapping, rangeSharesForward);
+            if (rangeBothSides && LeftChannelFor(site) == null)
+            {
+                CancelRangeCalibration();
+                return Fail($"左の追加肢の入力が{BodySiteNames.Japanese(BodySites.Mirror(site))}ではありません。始め直してください");
+            }
+            rangeRun.Begin(site, session.Primary.Config.axisMapping, rangeSharesForward, rangeBothSides);
             rangeError = "";
             rangeOwnRecenterPending = false;
             ShowRangePrompt();
@@ -1276,14 +1379,21 @@ namespace ExtraLimb.Experiment
             var pose = rangeRun.Current;
             if (pose == null) return FinishRangeCalibration();
             var channel = session != null ? session.Primary : null;
+            var leftChannel = rangeRun.BothSides ? LeftChannelFor(rangeRun.Site) : null;
+            var step = rangeRun.Steps[rangeRun.Index];
             string name = BodySiteNames.Japanese(rangeRun.Site);
             if (channel == null || !PrimaryUses(rangeRun.Site)) return Fail($"右の追加肢の入力が{name}ではありません。やめてから始め直してください");
-            if (!channel.IsInputValid) return Fail($"右の追加肢の入力を追跡できていません：{channel.StatusMessage}");
+            if (rangeRun.BothSides && leftChannel == null)
+                return Fail($"左の追加肢の入力が{BodySiteNames.Japanese(BodySites.Mirror(rangeRun.Site))}ではありません。やめてから始め直してください");
+            // 楽な姿勢は Re-center するので左右とも追跡できていること
+            if ((step.RecordsRight || pose.neutral) && !channel.IsInputValid) return Fail($"右の追加肢の入力を追跡できていません：{channel.StatusMessage}");
+            if (leftChannel != null && (step.RecordsLeft || pose.neutral) && !leftChannel.IsInputValid)
+                return Fail($"左の追加肢の入力を追跡できていません：{leftChannel.StatusMessage}");
             if (rangeDeferredFrame >= 0) return Fail("記録しています。少しお待ちください");
             var role = rangeSharesForward ? pose.forwardRole : ForwardPoseRole.None;
             // 楽な姿勢が「膝を曲げて座る」を兼ねる：Re-center の前に足首の位置を覚える
             if (role == ForwardPoseRole.Bent && !SampleBentLegs()) return false;
-            InputChannels values;
+            InputChannels values, leftValues = InputChannels.Zero;
             if (pose.neutral)
             {
                 rangeOwnRecenterPending = true;
@@ -1292,7 +1402,8 @@ namespace ExtraLimb.Experiment
             }
             else
             {
-                if (rangeOwnRecenterPending || !channel.Pipeline.IsRecentered) return Fail("Re-center がまだ済んでいません。もう一度押してください");
+                if (rangeOwnRecenterPending || !channel.Pipeline.IsRecentered || (leftChannel != null && !leftChannel.Pipeline.IsRecentered))
+                    return Fail("Re-center がまだ済んでいません。もう一度押してください");
                 if (role == ForwardPoseRole.Extended)
                 {
                     // 膝を伸ばす姿勢が「膝を伸ばす」を兼ねる：前の向きを求めて使い、体の軸が変わった後の値で記録する（CompleteDeferredRangePose）
@@ -1303,17 +1414,24 @@ namespace ExtraLimb.Experiment
                     return true;
                 }
                 values = channel.Pipeline.LastChannels;
+                if (leftChannel != null) leftValues = leftChannel.Pipeline.LastChannels;
             }
-            return RecordRangePose(pose, values, "");
+            return RecordRangePose(pose, values, leftValues, "");
         }
 
-        // 姿勢の値を記録して次の姿勢へ進む（すべて記録したら検証して終える）。message はパネルに出す
-        bool RecordRangePose(RangePose pose, InputChannels values, string message)
+        // 姿勢の値を記録して次の姿勢へ進む（すべて記録したら検証して終える）。message はパネルに出す。
+        // 左右を別々に測るときは、その歩で測る側の値だけを記録する（両側の姿勢は左右とも）
+        bool RecordRangePose(RangePose pose, InputChannels values, InputChannels leftValues, string message)
         {
-            rangeRun.Capture(values);
-            string valueText = ChannelsText(values);
-            Report(SessionEventTypes.RangeCalibration, "session", "pose", pose.id, valueText,
-                pose.neutral ? $"可動域：「{pose.name}」で Re-center しました" : $"可動域：「{pose.name}」を記録しました（{valueText}）");
+            var step = rangeRun.Steps[rangeRun.Index];
+            rangeRun.Capture(values, leftValues);
+            var parts = new List<string>();
+            if (step.RecordsRight) parts.Add((rangeRun.BothSides ? "右 " : "") + ChannelsText(values));
+            if (rangeRun.BothSides && step.RecordsLeft) parts.Add("左 " + ChannelsText(leftValues));
+            string valueText = string.Join(" / ", parts);
+            string poseName = rangeRun.BothSides ? RangeRecipes.NameFor(pose, step.side) : pose.name;
+            Report(SessionEventTypes.RangeCalibration, "session", "pose", pose.id + (rangeRun.BothSides ? "/" + step.side.ToString().ToLowerInvariant() : ""), valueText,
+                pose.neutral ? $"可動域：「{poseName}」で Re-center しました" : $"可動域：「{poseName}」を記録しました（{valueText}）");
             if (rangeRun.IsComplete) return FinishRangeCalibration();
             ShowRangePrompt();
             Say(message);
@@ -1327,12 +1445,18 @@ namespace ExtraLimb.Experiment
             var pose = rangeRun.Current;
             var channel = session != null ? session.Primary : null;
             if (pose == null || channel == null || !PrimaryUses(rangeRun.Site)) return;
+            var leftChannel = rangeRun.BothSides ? LeftChannelFor(rangeRun.Site) : null;
             if (!channel.IsInputValid)
             {
                 Fail($"右の追加肢の入力を追跡できていません：{channel.StatusMessage}（前の向きは測れました。もう一度記録してください）");
                 return;
             }
-            RecordRangePose(pose, channel.Pipeline.LastChannels, rangeDeferredMessage);
+            if (rangeRun.BothSides && (leftChannel == null || !leftChannel.IsInputValid))
+            {
+                Fail($"左の追加肢の入力を追跡できていません{(leftChannel != null ? "：" + leftChannel.StatusMessage : "")}（前の向きは測れました。もう一度記録してください）");
+                return;
+            }
+            RecordRangePose(pose, channel.Pipeline.LastChannels, leftChannel != null ? leftChannel.Pipeline.LastChannels : InputChannels.Zero, rangeDeferredMessage);
         }
 
         /// <summary>1つ前の姿勢に戻り、そこから記録し直す。前の向きを別に測ったときは、可動域の最初の姿勢から前の向きの「膝を伸ばす」に戻る。</summary>
@@ -1357,7 +1481,8 @@ namespace ExtraLimb.Experiment
             if (!rangeRun.Back()) return Fail("最初の姿勢です");
             rangeError = "";
             var pose = rangeRun.Current;
-            Report(SessionEventTypes.RangeCalibration, "session", "back", "", pose.id, $"可動域：「{pose.name}」から記録し直します");
+            string poseName = rangeRun.BothSides ? RangeRecipes.NameFor(pose, rangeRun.CurrentSide) : pose.name;
+            Report(SessionEventTypes.RangeCalibration, "session", "back", "", pose.id, $"可動域：「{poseName}」から記録し直します");
             ShowRangePrompt();
             Say("");
             return true;
@@ -1384,22 +1509,40 @@ namespace ExtraLimb.Experiment
         bool FinishRangeCalibration()
         {
             var channel = session != null ? session.Primary : null;
-            var range = rangeRun.Build(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture));
+            string measuredAt = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+            var range = rangeRun.Build(measuredAt);
             if (range == null || channel == null) return Fail("可動域をまだ測り終えていません");
             var mapping = channel.Config.axisMapping;
+            // 左右を別々に測ったときは、左の記録を左の追加肢の型で検証する（2026-12-09）
+            var leftRange = rangeRun.BuildLeft(measuredAt);
+            var leftChannel = leftRange != null ? LeftChannelFor(rangeRun.Site) : null;
+            if (leftRange != null && leftChannel == null) return Fail("左の追加肢の入力が変わりました。始め直してください");
+            var leftMapping = leftChannel != null ? leftChannel.Config.axisMapping : mapping;
+            var errors = new List<string>();
             if (!RangeCalibration.Validate(range, mapping, RangeCalibration.MinRangeMeters(range.site), out string error))
+                errors.Add(leftRange != null ? "右：" + error.Replace("\n", "\n右：") : error);
+            if (leftRange != null && !RangeCalibration.Validate(leftRange, leftMapping, RangeCalibration.MinRangeMeters(leftRange.site), out string leftError))
+                errors.Add("左：" + leftError.Replace("\n", "\n左："));
+            if (errors.Count > 0)
             {
-                rangeError = error;
+                string all = string.Join("\n", errors);
+                rangeError = all;
                 notice?.Show(RangeWaitText, 600f);
-                Report(SessionEventTypes.RangeCalibration, "session", "failed", range.site.ToString(), error.Replace("\n", " / "),
-                    $"可動域を使えません：{error.Replace("\n", "、")}");
-                return Fail($"可動域を使えません。「1つ戻る」で測り直してください：\n{error}");
+                Report(SessionEventTypes.RangeCalibration, "session", "failed", range.site.ToString(), all.Replace("\n", " / "),
+                    $"可動域を使えません：{all.Replace("\n", "、")}");
+                return Fail($"可動域を使えません。「1つ戻る」で測り直してください：\n{all}");
             }
             rangeRun.Finish();
             rangeError = "";
             session.SetRange(range);
             string text = RangeCalibration.Describe(RangeCalibration.Axes(range, mapping, false));
             string name = BodySiteNames.Japanese(range.site);
+            if (leftRange != null)
+            {
+                session.SetRange(leftRange);
+                text = $"右 {text}／左 {RangeCalibration.Describe(RangeCalibration.Axes(leftRange, leftMapping, false))}";
+                name = $"{name}・{BodySiteNames.Japanese(leftRange.site)}";
+            }
             string saveError = SaveRanges();
             notice?.Show(RangeDoneText, 2f);
             Report(SessionEventTypes.RangeCalibration, "session", "done", range.site.ToString(), text, $"可動域を測りました（{name}）：{text}");
@@ -1412,6 +1555,16 @@ namespace ExtraLimb.Experiment
         {
             var channel = session != null ? session.Primary : null;
             return channel != null && BodySites.OnSide(channel.Config.inputSite, left: false) == site;
+        }
+
+        // 左の同じ部位を入力にしている、出している左の追加肢（site は右の部位）。なければ null
+        LimbChannel LeftChannelFor(BodySite site)
+        {
+            if (session == null) return null;
+            foreach (var channel in session.Channels)
+                if (channel.Side == LimbSide.Left && channel.Active && BodySites.IsLeft(channel.Config.inputSite) &&
+                    BodySites.OnSide(channel.Config.inputSite, left: false) == site) return channel;
+            return null;
         }
 
         void ShowRangePrompt()
@@ -1433,7 +1586,7 @@ namespace ExtraLimb.Experiment
                 return;
             }
             if (!rangeRun.IsActive || rangeRun.Index == 0) return;
-            rangeRun.Begin(rangeRun.Site, primary.Config.axisMapping, rangeSharesForward);
+            rangeRun.Begin(rangeRun.Site, primary.Config.axisMapping, rangeSharesForward, rangeRun.BothSides);
             rangeError = "";
             rangeDeferredFrame = -1;
             Report(SessionEventTypes.RangeCalibration, "session", "restart", "", rangeRun.Site.ToString(), "可動域：Re-center したので、楽な姿勢から測り直します");
@@ -1564,15 +1717,20 @@ namespace ExtraLimb.Experiment
                     if (!IsTrackerSiteDone(site)) missing.Add(BodySiteNames.Japanese(site));
                 if (missing.Count > 0) problems.Add($"トラッカーの確認がまだです（{string.Join("・", missing)}）");
                 if (IsRangeCalibrating) problems.Add("可動域のキャリブレーションの途中です");
-                else if (session != null && session.UseRangeCalibration && RangeRecipes.Has(Current.inputSite) && session.RangeOf(Current.inputSite) == null)
-                    problems.Add($"可動域のキャリブレーションがまだです（{BodySiteNames.Japanese(BodySites.OnSide(Current.inputSite, left: false))}）");
+                else if (session != null && session.UseRangeCalibration && RangeRecipes.Has(Current.inputSite))
+                {
+                    var missingRanges = MissingRangeSites(Current.inputSite);
+                    if (missingRanges.Count > 0)
+                        problems.Add($"可動域のキャリブレーションがまだです（{string.Join("・", missingRanges.ConvertAll(BodySiteNames.Japanese))}）");
+                }
                 AddTrackingProblems(problems);
             }
             reason = string.Join("\n", problems);
             return problems.Count == 0;
         }
 
-        // 右の追加肢の入力を追跡できていること。左はトラッカーがなくても始められる（左の追加肢は止め、右だけで行う。LeftLimbNote）。
+        // 追加肢の入力を追跡できていること。実験モードでは左右とも必須（2026-12-09）。デモモードでは左はトラッカーがなくても始められる
+        // （左の追加肢は止め、右だけで行う。LeftLimbNote）。
         // 左右の同じ部位のトラッカーがそろわず、前の向きも記録していなければ、前の向きを記録してもらう
         void AddTrackingProblems(List<string> problems)
         {
@@ -1582,7 +1740,7 @@ namespace ExtraLimb.Experiment
                 if (!channel.Active) continue;
                 if (!channel.IsInputValid)
                 {
-                    if (channel.Side != LimbSide.Left) problems.Add($"{channel.Label}の追加肢：{channel.StatusMessage}");
+                    if (channel.Side != LimbSide.Left || IsExperimentMode) problems.Add($"{channel.Label}の追加肢：{channel.StatusMessage}");
                     continue;
                 }
                 if (!channel.Pipeline.BodyFrame.HasForward && !session.HasForwardPair(channel.ReferenceId))

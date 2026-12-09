@@ -47,7 +47,8 @@ namespace ExtraLimb.Experiment
         };
 
         [Header("入力の部位（Ctrl+1〜の順）")]
-        [SerializeField] BodySite[] inputSites = { BodySite.RightAnkle, BodySite.RightKnee, BodySite.RightShoulder, BodySite.RightElbow };
+        // 実験とデモで使う入力部位（右の部位。左の追加肢は左の同じ部位）。2026-12-09 に肘を外した（トラッカーは左右の肩・膝・足首の6台）
+        [SerializeField] BodySite[] inputSites = { BodySite.RightAnkle, BodySite.RightKnee, BodySite.RightShoulder };
 
         [Header("マッピングの型")]
         [Tooltip("空なら Resources の mappingPresetResourcePath から読む（ファイル名の順）")]
@@ -88,6 +89,11 @@ namespace ExtraLimb.Experiment
         [Tooltip("楽な姿勢が可動域の端になる軸で、休めの手先をターゲットの範囲の端より外に出す最小の量（範囲の幅に対する比）。" +
                  "ふつうは楽な姿勢の側の余裕の分で、それより外に出る")]
         [SerializeField, Range(0f, 0.5f)] float restOutsideMargin = RangeGains.DefaultRestOutsideMargin;
+        [Tooltip("左右の追加肢を出しているとき、ターゲットを左右で受け持つ（右の追加肢は正中より右と真ん中の列、左はその逆）。" +
+                 "ゲインはその範囲で決める。オフなら、どちらの追加肢もすべてのターゲットに届くゲイン（2026-12-09）")]
+        [SerializeField] bool splitTargetsBySide = true;
+        [Tooltip("左右で受け持つときの重なり：真ん中の列から反対側へ、何 cm 先まで届くようにするか（2026-12-09）")]
+        [SerializeField, Range(0f, 30f)] float sideOverlapCm = 5f;
 
         static readonly Color[] MarkerColors = { new Color(0.3f, 0.9f, 1f), new Color(1f, 0.45f, 0.85f) };
 
@@ -107,6 +113,9 @@ namespace ExtraLimb.Experiment
         // 可動域（右の部位ごと）と、ゲインを決めるときのターゲットの位置（ワールド）
         readonly Dictionary<BodySite, SiteRange> ranges = new Dictionary<BodySite, SiteRange>();
         Vector3[] taskTargets;
+        // ターゲットの円の正中（中心）と参加者の右（左右で受け持つときに使う）
+        Vector3 taskMidline, taskRight;
+        bool hasTaskMidline;
         // 触れたかを決める指先の球の半径（球の中心は見た目の指先から指の付け根の向きへこれだけ戻った点）
         float taskContactRadius;
 
@@ -214,21 +223,28 @@ namespace ExtraLimb.Experiment
             }
         }
 
-        /// <summary>測ってある可動域（右の部位ごと）。</summary>
+        /// <summary>測ってある可動域（測った部位ごと。2026-12-09 から左の部位も左で測る）。</summary>
         public IEnumerable<SiteRange> Ranges => ranges.Values;
 
-        /// <summary>部位の可動域（左の部位なら右で測ったもの）。なければ null。</summary>
+        /// <summary>
+        /// 部位の可動域。その部位で測ったものがなければ、左の部位なら右で測ったもの（使うときに鏡に写す。range.site で見分ける）。
+        /// なければ null。
+        /// </summary>
         public SiteRange RangeOf(BodySite site)
         {
-            ranges.TryGetValue(BodySites.OnSide(site, left: false), out var range);
+            if (ranges.TryGetValue(site, out var range)) return range;
+            ranges.TryGetValue(BodySites.OnSide(site, left: false), out range);
             return range;
         }
+
+        /// <summary>その部位そのもので測った可動域があるか（左の部位で、右を鏡に写したものは数えない。2026-12-09）。</summary>
+        public bool HasOwnRange(BodySite site) => ranges.ContainsKey(site);
 
         /// <summary>可動域を入れる（同じ部位は置き換える）。ゲインは次の計算で決め直す。</summary>
         public void SetRange(SiteRange range)
         {
             if (range == null) return;
-            ranges[BodySites.OnSide(range.site, left: false)] = range;
+            ranges[range.site] = range;
             InvalidateGains();
         }
 
@@ -244,8 +260,17 @@ namespace ExtraLimb.Experiment
         /// ゲインを決めるときのターゲットの位置（ワールド）。リーチング課題が円を置いたときに入れる。null なら共通のゲイン。
         /// contactRadius は触れたかを決める指先の球の半径（ReachTask.FingertipProbeCenter と同じ球で、その中心をターゲットの中心に合わせる）。
         /// </summary>
-        public void SetTaskTargets(IReadOnlyList<Vector3> worldTargets, float contactRadius = 0f)
+        public void SetTaskTargets(IReadOnlyList<Vector3> worldTargets, float contactRadius = 0f) =>
+            SetTaskTargets(worldTargets, contactRadius, null, null);
+
+        /// <summary>
+        /// ゲインを決めるときのターゲットの位置（ワールド）と、円の正中の点・参加者の右（左右で受け持つときに使う。2026-12-09）。
+        /// </summary>
+        public void SetTaskTargets(IReadOnlyList<Vector3> worldTargets, float contactRadius, Vector3? midline, Vector3? right)
         {
+            hasTaskMidline = midline.HasValue && right.HasValue && right.Value.sqrMagnitude > 1e-6f;
+            taskMidline = midline ?? Vector3.zero;
+            taskRight = hasTaskMidline ? right.Value.normalized : Vector3.right;
             if (worldTargets == null || worldTargets.Count == 0)
             {
                 taskTargets = null;
@@ -269,7 +294,8 @@ namespace ExtraLimb.Experiment
 
         /// <summary>
         /// その追加肢の軸ごとのゲイン（可動域のキャリブレーションを使わない、可動域・ターゲットがない、測らない部位なら null）。
-        /// 可動域は、その追加肢のマッピングの型で手先の軸の値にする（左の追加肢は右で測った値を鏡に写す）。
+        /// 可動域は、その追加肢のマッピングの型で手先の軸の値にする（左の追加肢は左で測った値。なければ右で測った値を鏡に写す）。
+        /// 左右の追加肢を出しているときは、ターゲットを左右で受け持つ（TargetsFor。2026-12-09）。
         /// ターゲットは、今の追加肢の根元の座標で「指先の球の中心がターゲットの中心に来る手首の位置」に直す（制御則が動かすのは手首なので）。
         /// そのために腕を解くので、呼んだ後は同じフレームのうちに腕を解き直す（LimbChannel.Tick がこの後で解く）。
         /// </summary>
@@ -279,7 +305,9 @@ namespace ExtraLimb.Experiment
             var site = channel.Config.inputSite;
             var range = RangeOf(site);
             if (range == null || !RangeRecipes.Has(site)) return null;
-            var axes = RangeCalibration.Axes(range, channel.Config.axisMapping, BodySites.IsLeft(site));
+            // 左の追加肢で、左で測った記録がなければ右の記録を鏡に写す
+            bool mirror = BodySites.IsLeft(site) != BodySites.IsLeft(range.site);
+            var axes = RangeCalibration.Axes(range, channel.Config.axisMapping, mirror);
             var goals = WristGoals(channel);
             var gains = RangeGains.Compute(axes, channel.Pipeline.BasePosition, goals, reachFraction, restOutsideMargin, warnings);
             return gains.Any ? gains : null;
@@ -288,7 +316,8 @@ namespace ExtraLimb.Experiment
         /// <summary>ターゲットごとに、指先の球の中心がターゲットの中心に来る手首の位置（根元の座標。手首は届く範囲に収める）。</summary>
         internal Vector3[] WristGoals(LimbChannel channel)
         {
-            if (taskTargets == null || channel?.Limb == null) return null;
+            var targets = TargetsFor(channel);
+            if (targets == null || channel?.Limb == null) return null;
             var limb = channel.Limb;
             var workspace = channel.Pipeline.Workspace;
             Func<Vector3, Vector3> clamp = workspace != null ? workspace.Clamp : (Func<Vector3, Vector3>)null;
@@ -297,10 +326,48 @@ namespace ExtraLimb.Experiment
                 limb.ContactAtWrist(wrist, out var contact, out var direction);
                 return ReachTask.FingertipProbeCenter(contact, direction, taskContactRadius);
             }
-            var goals = new Vector3[taskTargets.Length];
+            var goals = new Vector3[targets.Length];
             for (int i = 0; i < goals.Length; i++)
-                goals[i] = RangeGains.WristGoalFor(limb.WorldToFrame(taskTargets[i]), ContactCenter, clamp);
+                goals[i] = RangeGains.WristGoalFor(limb.WorldToFrame(targets[i]), ContactCenter, clamp);
             return goals;
+        }
+
+        /// <summary>左右で受け持つときの重なり（m）。真ん中の列から反対側へ、この距離の先まで届く。</summary>
+        public float SideOverlapMeters
+        {
+            get => sideOverlapCm * 0.01f;
+            set
+            {
+                sideOverlapCm = Mathf.Clamp(value * 100f, 0f, 30f);
+                InvalidateGains();
+            }
+        }
+
+        /// <summary>
+        /// その追加肢がターゲットを左右で受け持つか（2026-12-09）：受け持つ設定で、円の正中が分かっていて、
+        /// もう一方の追加肢も出していて入力のトラッカーがあるとき（左のトラッカーがなく右だけで行うときは、右がすべてを受け持つ）。
+        /// </summary>
+        public bool SplitsTargets(LimbChannel channel)
+        {
+            if (!splitTargetsBySide || !hasTaskMidline || channel == null) return false;
+            foreach (var other in channels)
+            {
+                if (other == channel || !other.Active || string.IsNullOrEmpty(other.InputId)) continue;
+                if (IsSiteHeld(other.Config.inputSite)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// その追加肢のゲインを決めるターゲット（ワールド）。左右で受け持つときは、自分の側と真ん中の列だけにし、
+        /// 真ん中の列は反対側へ SideOverlapMeters だけずらした点も足す（そこまで届くようにする）。受け持たないときはすべて。
+        /// </summary>
+        internal Vector3[] TargetsFor(LimbChannel channel)
+        {
+            if (taskTargets == null) return null;
+            if (!SplitsTargets(channel)) return taskTargets;
+            return RangeGains.SideTargets(taskTargets, taskMidline, taskRight, channel.Side == LimbSide.Left, SideOverlapMeters).ToArray();
         }
 
         /// <summary>
@@ -712,6 +779,8 @@ namespace ExtraLimb.Experiment
         {
             if (left == null || TwoLimbs == on) return;
             left.SetActive(on);
+            // 左右で受け持つかが変わるので、ゲインを決め直す
+            InvalidateGains();
             Raise(SessionEventTypes.TwoLimbs, left.Subject, "active", Bool(!on), Bool(on), on ? "左の追加肢を出しました" : "左の追加肢を隠しました");
             if (on)
             {

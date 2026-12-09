@@ -54,6 +54,33 @@ namespace ExtraLimb.Core
         Extended = 2,
     }
 
+    /// <summary>
+    /// 可動域の姿勢を測る側（2026-12-09）。左右を別々に測るとき、楽な姿勢と前の向きを兼ねる姿勢（膝を曲げて座る・膝を伸ばす）は
+    /// 両側を一度に（Both）、ほかの姿勢は右の姿勢をすべて測ってから左を測る。
+    /// </summary>
+    public enum RangeSide
+    {
+        Right = 0,
+        Left = 1,
+        Both = 2,
+    }
+
+    /// <summary>可動域のキャリブレーションの1歩（姿勢と、測る側）。</summary>
+    public readonly struct RangeStep
+    {
+        public readonly RangePose pose;
+        public readonly RangeSide side;
+
+        public RangeStep(RangePose pose, RangeSide side)
+        {
+            this.pose = pose;
+            this.side = side;
+        }
+
+        public bool RecordsRight => side != RangeSide.Left;
+        public bool RecordsLeft => side != RangeSide.Right;
+    }
+
     /// <summary>可動域を測る姿勢の1つ。</summary>
     public sealed class RangePose
     {
@@ -102,6 +129,12 @@ namespace ExtraLimb.Core
 
         /// <summary>前の向きを測るためだけの姿勢か（可動域の端を決めない。前の向きを測るときだけ行う）。</summary>
         public bool ForwardOnly => !neutral && ends.Length == 0;
+
+        /// <summary>
+        /// 左右を別々に測るときも両側を一度に測る姿勢か（楽な姿勢と、すねの振りの前の向きを兼ねる・前の向きのためだけの姿勢。2026-12-09）。
+        /// 前の向きは両脚を伸ばして測るので、膝を伸ばす姿勢は両脚で行う。
+        /// </summary>
+        public bool Bilateral => neutral || forwardRole != ForwardPoseRole.None || ForwardOnly;
 
         /// <summary>その型でこの姿勢を測るか。</summary>
         public bool AppliesTo(AxisMapping mapping)
@@ -211,6 +244,39 @@ namespace ExtraLimb.Core
 
         /// <summary>その部位の可動域を測るか。</summary>
         public static bool Has(BodySite site) => For(site).Count > 0;
+
+        // 片側ずつ測るときの案内（{0}＝右・左、{1}＝外向き＝右・左）。ほかの姿勢は「右：」「左：」を前に付ける
+        static readonly Dictionary<string, string> SidePrompts = new Dictionary<string, string>
+        {
+            { "shoulder_up", "{0}肩をできるだけ上へすくめてください" },
+            { "shoulder_down", "{0}肩をできるだけ下げてください" },
+            { "shoulder_forward", "{0}肩をできるだけ前へ出してください" },
+            { "shoulder_back", "{0}肩をできるだけ後ろへ引いてください" },
+            { "ankle_right", "足を床につけたまま、{0}脚を{1}へ45°くらい開いてください" },
+            { "knee_forward", "足を床につけたまま、{0}膝を前へ出してください" },
+            { "knee_raise", "{0}膝を30°くらい持ち上げてください" },
+            { "knee_right", "足を床につけたまま、{0}脚を{1}へ45°くらい開いてください" },
+        };
+
+        /// <summary>
+        /// その側で測るときの HMD の案内（2026-12-09）。両側（Both）は姿勢の案内のまま。片側は「右肩を…」「左脚を左へ…」のように側を名指しする。
+        /// </summary>
+        public static string PromptFor(RangePose pose, RangeSide side)
+        {
+            if (pose == null) return "";
+            if (side == RangeSide.Both) return pose.prompt;
+            string name = side == RangeSide.Left ? "左" : "右";
+            return SidePrompts.TryGetValue(pose.id, out var format)
+                ? string.Format(CultureInfo.InvariantCulture, format, name, name)
+                : $"{name}：{pose.prompt}";
+        }
+
+        /// <summary>その側で測るときの、実験者向けの名前（片側は「右：すくめる」）。</summary>
+        public static string NameFor(RangePose pose, RangeSide side)
+        {
+            if (pose == null) return "";
+            return side == RangeSide.Both ? pose.name : $"{(side == RangeSide.Left ? "左" : "右")}：{pose.name}";
+        }
 
         /// <summary>
         /// その部位の可動域の姿勢で、すねの振りによる前の向きも測るか（足首・膝：楽な姿勢が「膝を曲げて座る」を兼ねる）。
@@ -333,12 +399,14 @@ namespace ExtraLimb.Core
 
         /// <summary>
         /// 手先の3軸の可動域。mapping はその追加肢のマッピングの型（左の追加肢なら鏡に写した型）。
-        /// mirror が true なら、右で測った記録を鏡に写して左の追加肢に使う（左右の軸は端も入れ替える）。
+        /// mirror が true なら、反対側で測った記録を鏡に写して使う（右で測った記録を左の追加肢に使うとき）。
+        /// 姿勢の端は右の部位で書いてあるので、左で測った記録（2026-12-09 から左右を別々に測る）と、鏡に写した記録では、左右の軸の端を入れ替える。
         /// </summary>
         public static RangeAxis[] Axes(SiteRange range, AxisMapping mapping, bool mirror)
         {
             var axes = new RangeAxis[3];
             if (range == null) return axes;
+            bool flipX = BodySites.IsLeft(range.site) != mirror;
             var hasLow = new bool[3];
             var hasHigh = new bool[3];
             // 型で測らない姿勢の記録（型を変える前に測ったもの）は使わない
@@ -359,7 +427,7 @@ namespace ExtraLimb.Core
                 foreach (var effect in pose.ends)
                 {
                     int axis = effect.axis;
-                    var end = mirror && axis == 0 ? Opposite(effect.end) : effect.end;
+                    var end = flipX && axis == 0 ? Opposite(effect.end) : effect.end;
                     if (end == RangeEnd.Low)
                     {
                         axes[axis].uLow = u[axis];
@@ -449,77 +517,145 @@ namespace ExtraLimb.Core
     /// <summary>
     /// 可動域のキャリブレーションの進行（姿勢を1つずつ案内し、実験者の合図で記録する）。MonoBehaviour に依存しない。
     /// 楽な姿勢（neutral）では入力の値を 0 として記録する（記録の直前に Re-center するため）。
+    /// 左右を別々に測るとき（bothSides、2026-12-09）は、両側を一度に測る姿勢（RangePose.Bilateral）の後に、右の姿勢をすべて、
+    /// 続けて左の姿勢をすべて測る。右の記録から右の部位の、左の記録から左の部位の可動域を作る。
     /// </summary>
     public class RangeCalibrationRun
     {
-        readonly List<RangePoseRecord> records = new List<RangePoseRecord>();
-        IReadOnlyList<RangePose> poses = Array.Empty<RangePose>();
+        readonly List<RangeStep> steps = new List<RangeStep>();
+        // 歩ごとの記録（右・左。その歩で測らない側は null）
+        readonly List<(RangePoseRecord right, RangePoseRecord left)> captured = new List<(RangePoseRecord, RangePoseRecord)>();
+        readonly List<RangePose> poses = new List<RangePose>();
 
+        /// <summary>測る部位（右の部位）。</summary>
         public BodySite Site { get; private set; } = BodySite.Unknown;
         public bool IsActive { get; private set; }
 
-        /// <summary>今の姿勢の番号（0 始まり）。すべて記録したら Count。</summary>
+        /// <summary>左右を別々に測っているか（false なら右だけを測る）。</summary>
+        public bool BothSides { get; private set; }
+
+        /// <summary>今の歩の番号（0 始まり）。すべて記録したら Count。</summary>
         public int Index { get; private set; }
 
+        /// <summary>歩の並び（姿勢と測る側）。</summary>
+        public IReadOnlyList<RangeStep> Steps => steps;
+
+        /// <summary>歩ごとの姿勢（左右を別々に測るときは、片側の姿勢が右・左の2回出てくる）。</summary>
         public IReadOnlyList<RangePose> Poses => poses;
-        public int Count => poses.Count;
-        public RangePose Current => IsActive && Index < poses.Count ? poses[Index] : null;
-        public bool IsComplete => IsActive && Index >= poses.Count;
 
-        /// <summary>記録した姿勢の値（姿勢の順）。</summary>
-        public IReadOnlyList<RangePoseRecord> Records => records;
+        public int Count => steps.Count;
+        public RangePose Current => IsActive && Index < steps.Count ? steps[Index].pose : null;
 
-        /// <summary>始める（並進の型として）。測らない部位なら false。</summary>
+        /// <summary>今の歩で測る側（測っていなければ Right）。</summary>
+        public RangeSide CurrentSide => IsActive && Index < steps.Count ? steps[Index].side : RangeSide.Right;
+
+        public bool IsComplete => IsActive && Index >= steps.Count;
+
+        /// <summary>右の記録（記録した順）。</summary>
+        public IReadOnlyList<RangePoseRecord> Records
+        {
+            get
+            {
+                var list = new List<RangePoseRecord>();
+                foreach (var (right, _) in captured)
+                    if (right != null) list.Add(right);
+                return list;
+            }
+        }
+
+        /// <summary>左の記録（記録した順。左右を別々に測るときだけ）。</summary>
+        public IReadOnlyList<RangePoseRecord> LeftRecords
+        {
+            get
+            {
+                var list = new List<RangePoseRecord>();
+                foreach (var (_, left) in captured)
+                    if (left != null) list.Add(left);
+                return list;
+            }
+        }
+
+        /// <summary>始める（並進の型として、右だけ）。測らない部位なら false。</summary>
         public bool Begin(BodySite site) => Begin(site, AxisMapping.Identity);
 
         /// <summary>
         /// 始める。mapping は右の追加肢のマッピングの型（型で測る姿勢が変わる）。withForward なら、すねの振りで前の向きも測る並び
-        /// （RangeRecipes.For）。測らない部位なら false。
+        /// （RangeRecipes.For）。bothSides なら左右を別々に測る。測らない部位なら false。
         /// </summary>
-        public bool Begin(BodySite site, AxisMapping mapping, bool withForward = false)
+        public bool Begin(BodySite site, AxisMapping mapping, bool withForward = false, bool bothSides = false)
         {
             var list = RangeRecipes.For(site, mapping, withForward);
             if (list.Count == 0) return false;
             Site = BodySites.OnSide(site, left: false);
-            poses = list;
-            records.Clear();
+            BothSides = bothSides;
+            steps.Clear();
+            poses.Clear();
+            if (!bothSides)
+            {
+                foreach (var pose in list) steps.Add(new RangeStep(pose, RangeSide.Right));
+            }
+            else
+            {
+                foreach (var pose in list)
+                    if (pose.Bilateral) steps.Add(new RangeStep(pose, RangeSide.Both));
+                foreach (var side in new[] { RangeSide.Right, RangeSide.Left })
+                    foreach (var pose in list)
+                        if (!pose.Bilateral) steps.Add(new RangeStep(pose, side));
+            }
+            foreach (var step in steps) poses.Add(step.pose);
+            captured.Clear();
             Index = 0;
             IsActive = true;
             return true;
         }
 
-        /// <summary>今の姿勢を記録して次へ進む。楽な姿勢では channels を使わず 0 にする。</summary>
-        public bool Capture(InputChannels channels)
+        /// <summary>今の姿勢を記録して次へ進む（右だけ測るとき）。楽な姿勢では channels を使わず 0 にする。</summary>
+        public bool Capture(InputChannels channels) => Capture(channels, InputChannels.Zero);
+
+        /// <summary>
+        /// 今の姿勢を記録して次へ進む。right・left は右・左の追加肢の入力の値（その歩で測る側だけ使う）。楽な姿勢では 0 にする。
+        /// </summary>
+        public bool Capture(InputChannels right, InputChannels left)
         {
-            var pose = Current;
-            if (pose == null) return false;
-            if (records.Count > Index) records.RemoveRange(Index, records.Count - Index);
-            records.Add(new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : channels));
+            if (!IsActive || Index >= steps.Count) return false;
+            var step = steps[Index];
+            if (captured.Count > Index) captured.RemoveRange(Index, captured.Count - Index);
+            var pose = step.pose;
+            var rightRecord = step.RecordsRight ? new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : right) : null;
+            var leftRecord = BothSides && step.RecordsLeft ? new RangePoseRecord(pose.id, pose.neutral ? InputChannels.Zero : left) : null;
+            captured.Add((rightRecord, leftRecord));
             Index++;
             return true;
         }
 
-        /// <summary>1つ前の姿勢に戻る（その姿勢から記録し直す）。</summary>
+        /// <summary>1つ前の歩に戻る（その歩から記録し直す）。</summary>
         public bool Back()
         {
             if (!IsActive || Index == 0) return false;
             Index--;
-            if (records.Count > Index) records.RemoveRange(Index, records.Count - Index);
+            if (captured.Count > Index) captured.RemoveRange(Index, captured.Count - Index);
             return true;
         }
 
         public void Cancel()
         {
             IsActive = false;
-            records.Clear();
+            captured.Clear();
             Index = 0;
         }
 
-        /// <summary>記録から可動域を作る（すべて記録したときだけ）。</summary>
+        /// <summary>記録から右の部位の可動域を作る（すべて記録したときだけ）。</summary>
         public SiteRange Build(string measuredAt)
         {
             if (!IsComplete) return null;
-            return new SiteRange { site = Site, measuredAt = measuredAt ?? "", poses = new List<RangePoseRecord>(records) };
+            return new SiteRange { site = Site, measuredAt = measuredAt ?? "", poses = new List<RangePoseRecord>(Records) };
+        }
+
+        /// <summary>記録から左の部位の可動域を作る（左右を別々に測り、すべて記録したときだけ。ほかは null）。</summary>
+        public SiteRange BuildLeft(string measuredAt)
+        {
+            if (!IsComplete || !BothSides) return null;
+            return new SiteRange { site = BodySites.Mirror(Site), measuredAt = measuredAt ?? "", poses = new List<RangePoseRecord>(LeftRecords) };
         }
 
         /// <summary>終える（Build の後に呼ぶ）。</summary>

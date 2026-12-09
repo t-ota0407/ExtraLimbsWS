@@ -906,7 +906,7 @@ MonoBehaviour:
       hand: 0
       pressThreshold: 0.6
       releaseThreshold: 0.4
-  inputSites: 0b00000009000000050000000d000000
+  inputSites: 0b0000000900000005000000
   mappingPresets: []
   mappingPresetResourcePath: ExtraLimbMappings
   createGraspRig: 1

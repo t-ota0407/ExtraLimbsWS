@@ -228,6 +228,31 @@ namespace ExtraLimb.Core
         }
 
         /// <summary>
+        /// 左右の追加肢でターゲットを受け持つとき（2026-12-09）の、片方の追加肢のターゲット。midline は円の正中の点、right は参加者の右。
+        /// 自分の側（left なら左）と真ん中の列（正中から centerTolerance 以内）だけを残し、真ん中の列は反対側へ overlap だけずらした点も足す
+        /// （ゲインを決める範囲の内側の端を、正中から overlap 先にする）。残るものがなければ targets をそのまま返す。
+        /// </summary>
+        public static List<Vector3> SideTargets(IReadOnlyList<Vector3> targets, Vector3 midline, Vector3 right, bool left, float overlap,
+            float centerTolerance = 0.01f)
+        {
+            var list = new List<Vector3>();
+            if (targets == null) return list;
+            var axis = right.sqrMagnitude > 1e-6f ? right.normalized : Vector3.right;
+            float sign = left ? -1f : 1f;
+            overlap = Mathf.Max(0f, overlap);
+            foreach (var target in targets)
+            {
+                // 自分の側が正
+                float lateral = Vector3.Dot(target - midline, axis) * sign;
+                if (lateral < -centerTolerance) continue;
+                list.Add(target);
+                if (overlap > 0f && lateral <= centerTolerance) list.Add(target - axis * (sign * overlap));
+            }
+            if (list.Count == 0) list.AddRange(targets);
+            return list;
+        }
+
+        /// <summary>
         /// 両側の軸で、楽な姿勢（0）から端の姿勢 u へ向かう入力を、端から slackU だけ楽な姿勢の側へ寄せる。
         /// その向きの可動域の MinDirectionFraction 倍より小さくはしない（警告を出す）。
         /// </summary>
