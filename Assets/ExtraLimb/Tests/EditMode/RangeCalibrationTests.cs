@@ -175,6 +175,37 @@ namespace ExtraLimb.Tests.EditMode
             StringAssert.Contains("横へ45°開く", error);
         }
 
+        static SiteRange Shoulder(float down) => new SiteRange
+        {
+            site = BodySite.RightShoulder,
+            poses = new List<RangePoseRecord>
+            {
+                new RangePoseRecord("shoulder_rest", InputChannels.Zero),
+                new RangePoseRecord("shoulder_up", new InputChannels(new Vector3(0f, 0.06f, 0f), Vector3.zero)),
+                new RangePoseRecord("shoulder_down", new InputChannels(new Vector3(0f, down, 0f), Vector3.zero)),
+                new RangePoseRecord("shoulder_forward", new InputChannels(new Vector3(0f, 0f, 0.05f), Vector3.zero)),
+                new RangePoseRecord("shoulder_back", new InputChannels(new Vector3(0f, 0f, -0.04f), Vector3.zero)),
+            },
+        };
+
+        [Test]
+        public void Validate_ShoulderAllowsSmallerMovement()
+        {
+            // 肩は下げる・後ろへ引く動きが小さいので、最小を 1.5 cm にする（足首・膝は 2 cm のまま。2026-12-09）
+            Assert.That(RangeCalibration.MinRangeMeters(BodySite.RightShoulder), Is.EqualTo(0.015f).Within(Tol));
+            Assert.That(RangeCalibration.MinRangeMeters(BodySite.LeftShoulder), Is.EqualTo(0.015f).Within(Tol));
+            Assert.That(RangeCalibration.MinRangeMeters(BodySite.RightAnkle), Is.EqualTo(RangeCalibration.DefaultMinRangeMeters).Within(Tol));
+            Assert.That(RangeCalibration.MinRangeMeters(BodySite.RightKnee), Is.EqualTo(RangeCalibration.DefaultMinRangeMeters).Within(Tol));
+
+            var range = Shoulder(-0.016f);
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.MinRangeMeters(range.site), out string error), Is.True, error);
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.DefaultMinRangeMeters, out error), Is.False, "2 cm では足りない");
+
+            range = Shoulder(-0.014f);
+            Assert.That(RangeCalibration.Validate(range, AxisMapping.Identity, RangeCalibration.MinRangeMeters(range.site), out error), Is.False, "1.5 cm より小さい");
+            StringAssert.Contains("下げる", error);
+        }
+
         [Test]
         public void Validate_RejectsBothEndsOnSameSide()
         {

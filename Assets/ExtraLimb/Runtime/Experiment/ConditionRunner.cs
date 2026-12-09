@@ -1387,7 +1387,7 @@ namespace ExtraLimb.Experiment
             var range = rangeRun.Build(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture));
             if (range == null || channel == null) return Fail("可動域をまだ測り終えていません");
             var mapping = channel.Config.axisMapping;
-            if (!RangeCalibration.Validate(range, mapping, RangeCalibration.DefaultMinRangeMeters, out string error))
+            if (!RangeCalibration.Validate(range, mapping, RangeCalibration.MinRangeMeters(range.site), out string error))
             {
                 rangeError = error;
                 notice?.Show(RangeWaitText, 600f);

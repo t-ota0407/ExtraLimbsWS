@@ -304,6 +304,16 @@ namespace ExtraLimb.Core
         /// <summary>測った向きの動きの最小（m）。これより小さければ測り直してもらう。</summary>
         public const float DefaultMinRangeMeters = 0.02f;
 
+        /// <summary>
+        /// 肩の、測った向きの動きの最小（m）。肩は下げる・後ろへ引く動きがもともと小さく、2 cm では測り直しになりやすいので少し緩める
+        /// （2026-12-09）。小さい可動域ほどゲインが大きくなり、トラッカーの揺れも手先で大きくなるので、緩めすぎない。
+        /// </summary>
+        public const float ShoulderMinRangeMeters = 0.015f;
+
+        /// <summary>部位ごとの、測った向きの動きの最小（m）。肩は ShoulderMinRangeMeters、ほか（足首・膝）は DefaultMinRangeMeters。</summary>
+        public static float MinRangeMeters(BodySite site) =>
+            BodySites.OnSide(site, left: false) == BodySite.RightShoulder ? ShoulderMinRangeMeters : DefaultMinRangeMeters;
+
         static readonly string[] AxisNames = { "左右", "上下", "前後" };
 
         /// <summary>手先の軸の名前（左右・上下・前後）。</summary>
