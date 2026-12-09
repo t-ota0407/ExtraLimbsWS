@@ -63,7 +63,7 @@ namespace ExtraLimb.Experiment
     /// <item>課題の時間：TrialTimeline。HMD の案内とカウントダウンは IParticipantNotice（HmdNotice）に出す。前半・後半の始めと終わりは IConditionTask（Step 5-1）に知らせる。</item>
     /// <item>記録：できごとは LimbSession のイベント（events.csv）、条件ごとの1行は conditions.csv。</item>
     /// </list>
-    /// 操作は実験者パネルとホットキー（PageDown / PageUp、Enter、Esc、R、数字キー）から呼ぶ。
+    /// 操作は実験者パネルとホットキー（N / Backspace（PageDown / PageUp でも）、Enter、Esc、R、B、数字キー）から呼ぶ。
     /// <para>
     /// モード（WorkshopMode、2026-11-12）：デモでは提示順を使わず、今の設定のままの練習（リーチング課題）だけを行う。
     /// 実験では、生やす位置 × 入力部位の条件（入力部位ごとの型は ExperimentDesign で1つ）を提示順どおりに進める。
@@ -1307,11 +1307,11 @@ namespace ExtraLimb.Experiment
             if (site == BodySite.Unknown) return Fail("測る部位がありません（条件を読み込むか、入力の部位を選んでください）");
             string name = BodySiteNames.Japanese(site);
             if (!RangeRecipes.Has(site)) return Fail($"{name}は可動域を測りません（今のゲインのまま）");
-            if (!PrimaryUses(site)) return Fail($"右の追加肢の入力を{name}にしてから始めてください（実験モードでは条件を読み込む：PgDn）");
+            if (!PrimaryUses(site)) return Fail($"右の追加肢の入力を{name}にしてから始めてください（実験モードでは条件を読み込む：N）");
             // 左右を別々に測る：実験モードでは必ず（左の入力も必須）。デモでは左の入力を追跡できていれば
             var leftChannel = LeftChannelFor(site);
             if (IsExperimentMode && leftChannel == null)
-                return Fail($"左の追加肢の入力を{BodySiteNames.Japanese(BodySites.Mirror(site))}にしてから始めてください（条件を読み込む：PgDn）");
+                return Fail($"左の追加肢の入力を{BodySiteNames.Japanese(BodySites.Mirror(site))}にしてから始めてください（条件を読み込む：N）");
             if (IsExperimentMode && !leftChannel.IsInputValid) return Fail($"左の追加肢の入力を追跡できていません：{leftChannel.StatusMessage}");
             rangeBothSides = leftChannel != null && leftChannel.IsInputValid;
             rangeRun.Cancel();
@@ -1635,20 +1635,27 @@ namespace ExtraLimb.Experiment
             return string.Format(CultureInfo.InvariantCulture, "t=({0:F1},{1:F1},{2:F1})cm r=({3:F1},{4:F1},{5:F1})deg", t.x, t.y, t.z, r.x, r.y, r.z);
         }
 
-        /// <summary>次の条件を読み込む（PageDown）。</summary>
+        /// <summary>
+        /// 次の条件を読み込む（N。PageDown でも。2026-12-09 に PageDown のない PC のため N を足した）。
+        /// トラッカーの確認・可動域のキャリブレーションの途中は読み込まない（B の隣の N を押し間違えても進まない）。
+        /// </summary>
         public bool Next()
         {
             if (!RequireExperiment()) return false;
             if (!HasPlan) return Fail("提示順がありません（参加者IDを入れて「提示順を作成」）");
+            if (trackerCheck.IsActive) return Fail("トラッカーの確認の途中です（やめるときは「確認をやめる」）");
+            if (IsRangeCalibrating) return Fail("可動域を測っている途中です（やめるときは Esc）");
             if (currentIndex + 1 >= plan.Count) return Fail("最後の条件です");
             return Load(currentIndex + 1);
         }
 
-        /// <summary>前の条件を読み込む（PageUp）。</summary>
+        /// <summary>前の条件を読み込む（Backspace。PageUp でも）。トラッカーの確認・可動域のキャリブレーションの途中は読み込まない。</summary>
         public bool Previous()
         {
             if (!RequireExperiment()) return false;
             if (!HasPlan) return Fail("提示順がありません");
+            if (trackerCheck.IsActive) return Fail("トラッカーの確認の途中です（やめるときは「確認をやめる」）");
+            if (IsRangeCalibrating) return Fail("可動域を測っている途中です（やめるときは Esc）");
             if (currentIndex <= 0) return Fail("最初の条件です");
             return Load(currentIndex - 1);
         }
@@ -1704,8 +1711,8 @@ namespace ExtraLimb.Experiment
             }
             else if (phase != TrialPhase.Ready || Current == null)
             {
-                problems.Add(phase == TrialPhase.Idle || Current == null ? "先に条件を読み込んでください（次へ：PgDn）"
-                    : IsRunning ? "課題の途中です" : "この条件は終わっています（やり直しは R、次へは PgDn）");
+                problems.Add(phase == TrialPhase.Idle || Current == null ? "先に条件を読み込んでください（次へ：N）"
+                    : IsRunning ? "課題の途中です" : "この条件は終わっています（やり直しは R、次へは N）");
             }
             else
             {

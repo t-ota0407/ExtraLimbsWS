@@ -17,13 +17,16 @@ namespace ExtraLimb.UI
     /// <list type="bullet">
     /// <item>左上の表示：条件と段階・残り時間（大きな数字と進み具合の線）、動かしている追加肢の設定（生やす位置｜入力の部位｜型｜ゲイン）と追跡が切れたときの札（赤）、
     /// 記録の状態、機器の異常（ITrackerProviderStatus のうち知らせることがあるものだけ）。</item>
-    /// <item>パネルの上で、デモと実験を切り替える（WorkshopMode）。デモでは「デモ」の欄（今の設定のままの練習、生やす位置 × 入力部位 × 型の全組み合わせの一覧、
-    /// 実験で使う型の選択）を、実験では「条件の進行」の欄を出す。実験モードでは、条件で決まる設定を変えるボタンを押せなくする。</item>
-    /// <item>パネル：使う順に、参加者（ID・提示順・身長と肩幅）、デモまたは条件の進行（読み込み・課題・口頭評価）、リーチング課題、追加肢、記録。
+    /// <item>パネルの上で、デモと実験を切り替える（WorkshopMode）。デモでは「デモ」の欄（今の設定のままの練習、トラッカーの確認、
+    /// 生やす位置 × 入力部位 × 型の全組み合わせの一覧、実験で使う型の選択）を出す。実験モードでは、条件で決まる設定を変えるボタンを押せなくする。</item>
+    /// <item>実験モードでは、パネルの上（見出しの下）に「次にやること」の欄を固定する（2026-12-09）。実験の流れ（準備：参加者ID → 体の寸法 →
+    /// トラッカーの確認、ブロックごと：可動域 → 条件 → 休憩、終了）のどこにいるかを小さな札で示し、今やることを1文と、押すボタン1つ（キーを添える）で出す。
+    /// その段階で使う入力欄（参加者ID・体の寸法・口頭評価・可動域の今の値）もこの欄に出す。下の欄は「調整・確認」としてたたんでおく。</item>
+    /// <item>パネル：使う順に、参加者（ID・提示順・身長と肩幅）、デモまたは提示順の一覧、可動域、リーチング課題、追加肢、記録。
     /// たまに使う欄（表示、HMD へのメッセージ、入力の詳細、ログの再生、動作確認用のボタン、ホットキー）はたたんでおく。</item>
     /// </list>
     /// 実験者が読むので、手順に要らない情報（実装のステップ、クラス名、内部の値）は出さない。ボタンのキーは小さく添える。
-    /// 選ぶもの（生やす位置・入力の部位・型・評価）はつながった切り替えボタンにし、次に押すボタン（Re-center → 開始 → 次へ）だけを塗る。
+    /// 選ぶもの（生やす位置・入力の部位・型・評価）はつながった切り替えボタンにし、次に押すボタンだけを塗る。
     /// ボタンからの操作は LimbSession などの公開のメソッドを呼び、出どころを panel として記録に残す。
     /// 字は Windows の日本語フォントを使う（UIFonts）。見た目は Resources/ExtraLimbUI/ExperimenterPanel.uss。
     /// </summary>
@@ -77,7 +80,7 @@ namespace ExtraLimb.UI
 
         // 左上の表示
         VisualElement bannerHeadline, bannerProgress, bannerProgressFill, bannerDevices;
-        Label bannerMeta, bannerPhase, bannerTimer, bannerSub;
+        Label bannerMeta, bannerPhase, bannerTimer, bannerSub, bannerNext;
         readonly List<(VisualElement row, Label text, Label pill)> bannerLimbs = new List<(VisualElement, Label, Label)>();
         readonly List<Label> bannerDeviceLines = new List<Label>();
         readonly List<ITrackerProviderStatus> providers = new List<ITrackerProviderStatus>();
@@ -88,9 +91,11 @@ namespace ExtraLimb.UI
 
         // 参加者
         TextField participantField, rowField, heightField, shoulderField, handLengthField;
-        Label planLabel, designLabel, trackerPlanLabel, checklistLabel, participantMessage, bodyMessage;
-        Button createPlanButton;
-        VisualElement idRow;
+        Label planLabel, designLabel, participantMessage, bodyMessage, bodyHint;
+        Button createPlanButton, bodyApplyButton;
+        VisualElement idRow, bodyRow, handRow;
+        // 体の寸法を「反映」したときの参加者ID（次にやることの欄で、参加者ごとに反映を押してもらう）
+        string bodyConfirmedFor = "";
 
         // デモ（今の設定のままの練習、組み合わせの一覧、実験で使う型）
         Foldout demoSection;
@@ -100,23 +105,47 @@ namespace ExtraLimb.UI
             new List<(Button, int, string, BodySite, MappingPreset)>();
         readonly List<(Button button, BodySite site, MappingPreset preset)> designChips = new List<(Button, BodySite, MappingPreset)>();
 
-        // 条件の進行
-        Foldout runnerSection;
-        Label conditionLabel, conditionInstruction, phaseLabel, recenterLabel, runnerMessage;
-        Button startButton, abortButton, redoButton, prevButton, nextButton, practiceButton;
+        // 次にやること（実験モード。パネルの上に固定し、下の欄をスクロールしても動かない。2026-12-09）
+        enum FlowStep { Plan, Body, TrackerCheck, TrackerChecking, Load, Range, Ranging, Ready, Blocked, Settle, Running, Rating, Done, Break, Finished }
+        enum FlowChip { Plan, Body, Trackers, Range, Condition, Break }
+        VisualElement flowCard, flowProgress, flowInputs, flowSecondary, ratingBox;
+        Label flowMeta, flowCondition, flowHeadline, flowDetail, flowLive, flowWarning, flowMessage;
+        Button flowPrimary, flowPracticeButton, flowPrevButton, flowRedoButton, flowRangeAgainButton, flowCheckAgainButton,
+            flowCheckCancelButton, flowRangeBackButton, flowRangeCancelButton, flowRecenterButton, flowAbortButton, flowRatingEditButton;
+        // 終えた条件の評価を直すために、評価の欄を開いているか（段階か条件が変わると閉じる）
+        bool ratingEditOpen;
+        (FlowStep step, int index) ratingEditFor;
+        Action flowPrimaryAction;
+        // 左上の表示に出す「次：…」（実験モード、課題の途中は空）
+        string flowNext = "";
+        readonly List<(Label chip, FlowChip kind, int index, string text)> flowChips = new List<(Label, FlowChip, int, string)>();
+        ConditionPlan chipsPlan;
+        bool chipsBuilt;
         readonly Label[] ratingLabels = new Label[3];
         readonly Button[,] ratingButtons = new Button[3, ConditionRating.Max];
-        Button recenterButton, trackerCheckButton, trackerCheckSkipLeftButton, trackerCheckCancelButton;
-        Label trackerCheckLabel, trackerCheckList, startBlockedLabel, layoutWarningLabel, leftLimbNoteLabel;
+        // 次にやることの欄へ一時的に移している入力欄（参加者ID・体の寸法）→ 元の場所に置いた目印
+        readonly Dictionary<VisualElement, VisualElement> borrowed = new Dictionary<VisualElement, VisualElement>();
+
+        // デモのトラッカーの確認（入力の部位を順に動かしてもらう。左のトラッカーがなければ「左はなし」）
+        Button trackerCheckButton, trackerCheckSkipLeftButton, trackerCheckCancelButton;
+        Label trackerCheckLabel, trackerCheckList, layoutWarningLabel, leftLimbNoteLabel;
+
+        // 提示順の一覧（実験モード）
         Foldout sequenceSection;
         VisualElement sequenceList;
         ConditionPlan listedPlan;
         readonly List<Button> sequenceButtons = new List<Button>();
 
+        // 欄と初めの開閉（実験モードではたたみ、デモモードに戻すと初めの開閉に戻す）
+        readonly List<(Foldout section, bool open)> foldouts = new List<(Foldout, bool)>();
+        Label adjustHint;
+        bool? shownExperiment;
+
         // 可動域のキャリブレーション（2026-12-02）
         Foldout rangeSection;
         Label rangeStatusLabel, rangeInstructionLabel, rangeLiveLabel, rangeAxesLabel, rangeGainsLabel;
         Button rangeStartButton, rangeCaptureButton, rangeBackButton, rangeCancelButton;
+        VisualElement rangeButtonRow;
 
         // リーチング課題
         Foldout reachSection;
@@ -265,6 +294,7 @@ namespace ExtraLimb.UI
             bannerTimer = BannerLabel("el-banner__timer", bannerHeadline);
             bannerProgress = Box("el-banner__progress", banner);
             bannerProgressFill = Box("el-banner__progress-fill", bannerProgress);
+            bannerNext = BannerLabel("el-banner__next", banner);
             bannerLimbs.Clear();
             for (int i = 0; i < 2; i++)
             {
@@ -298,6 +328,9 @@ namespace ExtraLimb.UI
 
         void BuildPanel()
         {
+            // 組み立て直すときは、前の要素の借り出しと開閉の状態を忘れる
+            borrowed.Clear();
+            shownExperiment = null;
             panel = new VisualElement();
             panel.AddToClassList("el-panel");
             var header = new VisualElement();
@@ -317,6 +350,7 @@ namespace ExtraLimb.UI
             hide.AddToClassList("el-panel__hint");
             header.Add(hide);
             panel.Add(header);
+            if (runner != null && session != null) BuildFlowCard(panel);
             var scroll = new ScrollView(ScrollViewMode.Vertical) { horizontalScrollerVisibility = ScrollerVisibility.Hidden };
             scroll.style.flexGrow = 1;
             panel.Add(scroll);
@@ -329,9 +363,15 @@ namespace ExtraLimb.UI
             }
 
             lockables.Clear();
+            foldouts.Clear();
+            if (runner != null)
+            {
+                adjustHint = Text("ここから下は調整・確認用です（実験は上の「次にやること」で進めます。ふだんは開かなくてかまいません）", "el-muted", scroll);
+                adjustHint.AddToClassList("el-adjust-hint");
+            }
             BuildParticipantSection(scroll);
             BuildDemoSection(scroll);
-            BuildRunnerSection(scroll);
+            BuildSequenceSection(scroll);
             BuildRangeSection(scroll);
             BuildReachSection(scroll);
             BuildLimbSection(scroll);
@@ -358,13 +398,10 @@ namespace ExtraLimb.UI
                 createPlanButton = Btn(idRow, "提示順を作成", CreatePlan);
                 participantMessage = Text("", "el-caution", section);
                 planLabel = Text("", "el-muted", section);
-                trackerPlanLabel = Text("", "el-muted", section);
-                // 準備のチェックリスト（2026-11-15）：済んでいないものがあると開始できない
-                checklistLabel = Text("", null, section);
                 designLabel = Text("", "el-muted", section);
             }
 
-            var bodyRow = Row(section);
+            bodyRow = Row(section);
             Text("身長", "el-field-label", bodyRow);
             heightField = Field(bodyRow, 52);
             Text("cm", "el-unit", bodyRow);
@@ -372,17 +409,17 @@ namespace ExtraLimb.UI
             shoulderField = Field(bodyRow, 52);
             Text("cm", "el-unit", bodyRow);
             // 手の長さ（手首のしわから中指の先まで。本来の手と追加肢の手の両方。2026-11-13）
-            var handRow = Row(section);
+            handRow = Row(section);
             Text("手の長さ", "el-field-label", handRow);
             handLengthField = Field(handRow, 52);
             Text("cm", "el-unit", handRow);
-            Btn(handRow, "反映", ApplyBodyDimensions);
+            bodyApplyButton = Btn(handRow, "反映", ApplyBodyDimensions);
             Btn(handRow, "初期値", () =>
             {
                 session.ResetBodyDimensions();
                 FillBodyFields();
             });
-            Text("手の長さは手首のしわから中指の先まで（本来の手と追加肢の手に使う）", "el-muted", section);
+            bodyHint = Text("手の長さは手首のしわから中指の先まで（本来の手と追加肢の手に使う）", "el-muted", section);
             bodyMessage = Text("", "el-muted", section);
             FillBodyFields();
         }
@@ -416,6 +453,16 @@ namespace ExtraLimb.UI
             demoAbortButton = Btn(row, Key("中止", "Esc"), () => runner.Abort(), true);
             demoAbortButton.AddToClassList("el-button--danger");
             demoMessage = Text("", "el-caution", demoSection);
+
+            // トラッカーの確認：出している追加肢の入力の部位を順に動かしてもらい、動いたトラッカーを割り当てる（左のトラッカーがなければ「左はなし」）
+            layoutWarningLabel = Text("", "el-warn", demoSection);
+            leftLimbNoteLabel = Text("", "el-caution", demoSection);
+            trackerCheckLabel = Text("", "el-caution", demoSection);
+            trackerCheckList = Text("", null, demoSection);
+            var checkRow = Row(demoSection);
+            trackerCheckButton = Btn(checkRow, "トラッカーの確認", () => runner.StartTrackerCheck(), true);
+            trackerCheckSkipLeftButton = Btn(checkRow, "左はなし（右だけで行う）", () => runner.SkipLeftTrackers(), true);
+            trackerCheckCancelButton = Btn(checkRow, "確認をやめる", () => runner.CancelTrackerCheck(), true);
 
             SubHeader(demoSection, "組み合わせ", "押すとその組み合わせになります");
             comboButtons.Clear();
@@ -481,44 +528,64 @@ namespace ExtraLimb.UI
             if (session.TwoLimbs) session.MirrorLeftFromRight();
         }
 
-        void BuildRunnerSection(VisualElement parent)
+        // 次にやること（実験モード、2026-12-09）：実験の流れのどこにいるか（準備 → ブロックごとに可動域・条件・休憩 → 終了）を小さな札で示し、
+        // 今やることを1文と、押すボタン1つ（キーを添える）で出す。その段階で使う入力欄（参加者ID・体の寸法・口頭評価）もここに出す。
+        // パネルの見出しの下に固定し、下の欄（調整・確認）をスクロールしても動かない
+        void BuildFlowCard(VisualElement parent)
         {
-            if (runner == null) return;
-            var section = runnerSection = Section(parent, "条件の進行", true);
-            conditionLabel = Text("", "el-condition", section);
-            conditionInstruction = Text("", "el-muted", section);
-            phaseLabel = Text("", "el-phase", section);
-            recenterLabel = Text("", null, section);
-            layoutWarningLabel = Text("", "el-warn", section);
-            leftLimbNoteLabel = Text("", "el-caution", section);
+            flowCard = new VisualElement();
+            flowCard.AddToClassList("el-flow");
+            parent.Add(flowCard);
+            var top = new VisualElement();
+            top.AddToClassList("el-flow__top");
+            flowCard.Add(top);
+            Text("次にやること", "el-flow__title", top);
+            flowMeta = Text("", "el-flow__meta", top);
+            flowProgress = new VisualElement();
+            flowProgress.AddToClassList("el-flow__progress");
+            flowCard.Add(flowProgress);
+            chipsBuilt = false;
 
-            // トラッカーの確認（装着の後と、後半のブロックの前の付け替えの後。2026-11-15）
-            trackerCheckLabel = Text("", "el-caution", section);
-            trackerCheckList = Text("", null, section);
-            var checkRow = Row(section);
-            trackerCheckButton = Btn(checkRow, "トラッカーの確認を始める", () => runner.StartTrackerCheck(), true);
-            trackerCheckSkipLeftButton = Btn(checkRow, "左はなし（右だけで行う）", () => runner.SkipLeftTrackers(), true);
-            trackerCheckCancelButton = Btn(checkRow, "確認をやめる", () => runner.CancelTrackerCheck(), true);
+            flowCondition = Text("", "el-flow__condition", flowCard);
+            flowHeadline = Text("", "el-flow__headline", flowCard);
+            flowDetail = Text("", "el-flow__detail", flowCard);
+            flowLive = Text("", "el-flow__live", flowCard);
+            flowWarning = Text("", "el-warn", flowCard);
+            flowInputs = new VisualElement();
+            flowInputs.AddToClassList("el-flow__inputs");
+            flowCard.Add(flowInputs);
+            BuildRating(flowInputs);
+            flowMessage = Text("", "el-caution", flowCard);
+            flowPrimary = Btn(flowCard, "", () => flowPrimaryAction?.Invoke());
+            flowPrimary.AddToClassList(PrimaryClass);
+            flowPrimary.AddToClassList("el-flow__primary");
+            flowSecondary = Row(flowCard);
+            flowSecondary.AddToClassList("el-flow__secondary");
+            flowRecenterButton = Btn(flowSecondary, Key("今の姿勢で始める", "Space"), () => session.RequestRecenter());
+            flowPracticeButton = Btn(flowSecondary, "練習する", () => runner.StartPractice());
+            flowRedoButton = Btn(flowSecondary, Key("この条件をやり直す", "R"), () => runner.Redo());
+            flowRatingEditButton = Btn(flowSecondary, "評価を直す", () => ratingEditOpen = !ratingEditOpen);
+            flowRangeBackButton = Btn(flowSecondary, "1つ戻る", () => runner.BackRangePose());
+            flowRangeAgainButton = Btn(flowSecondary, "可動域を測り直す", () => runner.StartRangeCalibration());
+            flowCheckAgainButton = Btn(flowSecondary, "トラッカーの確認をやり直す", () => runner.StartTrackerCheck());
+            flowPrevButton = Btn(flowSecondary, Key("前の条件へ", "Backspace"), () => runner.Previous());
+            flowCheckCancelButton = Btn(flowSecondary, "確認をやめる", () => runner.CancelTrackerCheck());
+            flowRangeCancelButton = Btn(flowSecondary, Key("やめる", "Esc"), () => runner.CancelRangeCalibration());
+            flowAbortButton = Btn(flowSecondary, Key("中止", "Esc"), () => runner.Abort());
+            flowAbortButton.AddToClassList("el-button--danger");
+        }
 
-            var main = Row(section);
-            recenterButton = Btn(main, Key("Re-center", "Space・A"), () => session.RequestRecenter(), true);
-            startButton = Btn(main, Key("開始", "Enter"), () => runner.StartTrial(), true);
-            abortButton = Btn(main, Key("中止", "Esc"), () => runner.Abort(), true);
-            abortButton.AddToClassList("el-button--danger");
-            startBlockedLabel = Text("", "el-warn", section);
-            var move = Row(section);
-            prevButton = Btn(move, Key("前へ", "PgUp"), () => runner.Previous(), true);
-            redoButton = Btn(move, Key("やり直し", "R"), () => runner.Redo(), true);
-            nextButton = Btn(move, Key("次へ", "PgDn"), () => runner.Next(), true);
-            var extra = Row(section);
-            practiceButton = Btn(extra, "練習（記録上は条件に数えない）", () => runner.StartPractice(), true);
-
-            var ratingHeader = SubHeader(section, "口頭評価", "1〜7 キーで上から順に入力");
+        // 口頭評価（3項目 × 1〜7）。次にやることの欄の中に置き、評価の入力中と、評価を直せる間だけ出す
+        void BuildRating(VisualElement parent)
+        {
+            ratingBox = new VisualElement();
+            ratingBox.AddToClassList("el-flow__rating");
+            parent.Add(ratingBox);
             for (int item = 0; item < ratingLabels.Length; item++)
             {
                 var ratingRow = new VisualElement();
                 ratingRow.AddToClassList("el-rating-row");
-                section.Add(ratingRow);
+                ratingBox.Add(ratingRow);
                 ratingLabels[item] = Text(ConditionRating.ItemNames[item], "el-rating-label", ratingRow);
                 var scale = Segmented(ratingRow);
                 scale.AddToClassList("el-segmented--compact");
@@ -528,12 +595,59 @@ namespace ExtraLimb.UI
                     ratingButtons[item, value - 1] = Btn(scale, value.ToString(CultureInfo.InvariantCulture), () => runner.SetRating(index, score));
                 }
             }
-            runnerMessage = Text("", "el-caution", section);
-            sequenceSection = Section(section, "提示順の一覧", false);
-            sequenceSection.AddToClassList("el-section--sub");
-            Text("押すとその条件を読み込みます", "el-muted", sequenceSection);
+        }
+
+        // 提示順の一覧（実験モード）。押すとその条件を読み込む（やり直すとき・飛ばした条件に戻るとき）
+        void BuildSequenceSection(VisualElement parent)
+        {
+            if (runner == null) return;
+            sequenceSection = Section(parent, "提示順の一覧", false);
+            Text("押すとその条件を読み込みます（ふだんは「次にやること」で順に進めます）", "el-muted", sequenceSection);
             sequenceList = new VisualElement();
             sequenceSection.Add(sequenceList);
+        }
+
+        // 流れの札：準備（参加者ID・体の寸法・トラッカー）と、ブロックごと（付け替え・可動域・条件の番号・休憩）
+        void BuildFlowChips(ConditionPlan plan)
+        {
+            chipsPlan = plan;
+            chipsBuilt = true;
+            flowProgress.Clear();
+            flowChips.Clear();
+            var prep = ChipRow("準備");
+            AddChip(prep, "参加者ID", FlowChip.Plan, 0);
+            AddChip(prep, "体の寸法", FlowChip.Body, 0);
+            AddChip(prep, "トラッカー", FlowChip.Trackers, 0);
+            if (plan == null) return;
+            for (int block = 0; block < plan.BlockCount; block++)
+            {
+                var site = BodySites.OnSide(runner.BlockSite(block), left: false);
+                var row = ChipRow($"ブロック{block + 1}　{BodySiteNames.Kind(site)}");
+                if (block > 0 && runner.TrackerGroupOf(block) != runner.TrackerGroupOf(block - 1)) AddChip(row, "付け替え", FlowChip.Trackers, block);
+                if (session.UseRangeCalibration && RangeRecipes.Has(site)) AddChip(row, "可動域", FlowChip.Range, block);
+                for (int i = 0; i < plan.Count; i++)
+                    if (plan.conditions[i].block == block) AddChip(row, (i + 1).ToString(CultureInfo.InvariantCulture), FlowChip.Condition, i);
+                if (block < plan.BlockCount - 1) AddChip(row, "休憩", FlowChip.Break, block);
+            }
+        }
+
+        VisualElement ChipRow(string label)
+        {
+            var row = new VisualElement();
+            row.AddToClassList("el-flow__chips");
+            flowProgress.Add(row);
+            var name = new Label(label);
+            name.AddToClassList("el-flow__chips-label");
+            row.Add(name);
+            return row;
+        }
+
+        void AddChip(VisualElement row, string text, FlowChip kind, int index)
+        {
+            var chip = new Label(text);
+            chip.AddToClassList("el-chip");
+            row.Add(chip);
+            flowChips.Add((chip, kind, index, text));
         }
 
         // 可動域のキャリブレーション：ブロックの始めに、トラッカーの確認の後で測る（このシーンで可動域を使うときだけ出す）
@@ -544,21 +658,25 @@ namespace ExtraLimb.UI
             rangeStatusLabel = Text("", null, rangeSection);
             rangeInstructionLabel = Text("", "el-caution", rangeSection);
             rangeLiveLabel = Text("", "el-muted", rangeSection);
-            var row = Row(rangeSection);
+            // 実験モードでは「次にやること」の欄で測る（このボタンの行と案内はデモモードだけ）
+            var row = rangeButtonRow = Row(rangeSection);
             rangeStartButton = Btn(row, "可動域を測る", () => runner.StartRangeCalibration(), true);
             rangeCaptureButton = Btn(row, Key("記録", "B・トリガー"), () => runner.CaptureRangePose(), true);
             rangeBackButton = Btn(row, "1つ戻る", () => runner.BackRangePose(), true);
             rangeCancelButton = Btn(row, Key("やめる", "Esc"), () => runner.CancelRangeCalibration(), true);
             rangeAxesLabel = Text("", null, rangeSection);
             rangeGainsLabel = Text("", null, rangeSection);
+            var help = Section(rangeSection, "ゲインの決め方と測り方", false);
+            help.AddToClassList("el-section--sub");
             Text($"どの軸も、可動域の真ん中の {session.ReachFraction * 100f:F0}% にターゲットの範囲を合わせ、両端に {RangeGains.EndSlack(session.ReachFraction) * 100f:F0}% ずつ余裕を残すよう、軸と向きごとにゲインを決めます（端の姿勢まで動かしきらなくても一番外のターゲットに届く）。" +
                  "楽な姿勢が可動域の端になる軸（足首・膝の左右・上下・前後。左右は正面が左の端、脚を横へ45°開いた姿勢が右の端）は、楽な姿勢の側の余裕の分だけ、" +
                  "休めの手先をターゲットの範囲の外に置きます（足を床へ下ろしきらなくても下に届く）。" +
-                 "左の追加肢は右で測った値を左右反転して使います。" +
+                 "実験モードでは左右を別々に測り（楽な姿勢の後、右の姿勢をすべて、続けて左の姿勢をすべて）、左の追加肢は左で測った値を使います（デモモードで左を測っていなければ、右で測った値を左右反転して使います）。" +
+                 "2本のときは、ターゲットを左右で受け持ちます（右は正中より右と真ん中の列、左はその逆。真ん中の列から反対側へ少し先まで届く）。" +
                  "膝の前後は、並進の型なら膝を前へ出し、曲げ伸ばし（膝と足首の2点）・すねを振る型なら膝を伸ばして測ります（型を変えたら測り直し）。" +
                  "足首のトラッカーがあれば、測るたびにすねの振り（膝を曲げて座る → 膝を伸ばす）で体の前の向きも測り直します（可動域は体の前の向きで測るため）。" +
                  "足首・膝は楽な姿勢と膝を伸ばす姿勢で兼ね（膝の曲げ伸ばしは1回）、肩は始めに別に測ります",
-                "el-muted", rangeSection);
+                "el-muted", help);
         }
 
         void BuildReachSection(VisualElement parent)
@@ -885,7 +1003,11 @@ namespace ExtraLimb.UI
         void ApplyBodyDimensions()
         {
             if (TryParse(heightField.value, out float height) && TryParse(shoulderField.value, out float shoulder) && TryParse(handLengthField.value, out float hand))
+            {
                 session.ApplyBodyDimensions(height, shoulder, hand);
+                var plan = runner != null ? runner.Plan : null;
+                bodyConfirmedFor = plan != null ? plan.participantId : participantField != null && participantField.value != null ? participantField.value.Trim() : "";
+            }
             else
                 bodyMessage.text = "数字を入れてください";
         }
@@ -947,6 +1069,7 @@ namespace ExtraLimb.UI
         {
             var foldout = new Foldout { text = title, value = open };
             foldout.AddToClassList("el-section");
+            foldouts.Add((foldout, open));
             // 見出しにフォーカスが残ると、Enter（課題の開始）で欄が開閉してしまう
             var header = foldout.Q<Toggle>();
             if (header != null) header.focusable = false;
@@ -1037,12 +1160,14 @@ namespace ExtraLimb.UI
         void Refresh()
         {
             if (!built || session == null) return;
+            // 次にやること（左上の表示の「次：…」にも使うので、パネルを隠していても求める）
+            RefreshFlow();
             RefreshBanner();
             if (!visible) return;
             RefreshMode();
             RefreshParticipant();
             RefreshDemo();
-            RefreshRunner();
+            if (runner != null && runner.IsExperimentMode) RefreshSequenceList();
             RefreshRange();
             RefreshReach();
             var channel = session.Selected;
@@ -1090,10 +1215,10 @@ namespace ExtraLimb.UI
                 case TrialPhase.Rating:
                     int cursor = runner.Rating.Cursor;
                     return cursor >= 0 ? $"口頭評価：「{ConditionRating.ItemNames[cursor]}」（{cursor + 1}/3）" : "口頭評価";
-                case TrialPhase.Done: return "完了。次の条件へ（PgDn）";
-                case TrialPhase.Break: return $"休憩中 {Clock(runner.BreakElapsed)}（HMD を外す）。次のブロックへ（PgDn）";
+                case TrialPhase.Done: return "完了。次の条件へ（N）";
+                case TrialPhase.Break: return $"休憩中 {Clock(runner.BreakElapsed)}（HMD を外す）。次のブロックへ（N）";
                 case TrialPhase.Finished: return "すべての条件が終わりました";
-                default: return runner.HasPlan ? "次へ（PgDn）で最初の条件を読み込みます" : "";
+                default: return runner.HasPlan ? "N で最初の条件を読み込みます" : "";
             }
         }
 
@@ -1127,13 +1252,13 @@ namespace ExtraLimb.UI
                     int cursor = runner.Rating.Cursor;
                     phase = cursor >= 0 ? $"口頭評価　{cursor + 1}/3" : "口頭評価";
                     break;
-                case TrialPhase.Done: phase = "完了　PgDn で次へ"; break;
+                case TrialPhase.Done: phase = "完了"; break;
                 case TrialPhase.Break:
                     phase = "休憩";
                     time = Clock(runner.BreakElapsed);
                     break;
                 case TrialPhase.Finished: phase = "すべての条件が終了"; break;
-                default: phase = runner.HasPlan ? "PgDn で最初の条件へ" : ""; break;
+                default: phase = runner.HasPlan ? "準備中" : ""; break;
             }
         }
 
@@ -1177,6 +1302,9 @@ namespace ExtraLimb.UI
                     bannerProgressFill.style.width = Length.Percent(progress * 100f);
                 }
             }
+
+            // 次にやること（実験モード。課題の途中は出さない）
+            ShowText(bannerNext, runner != null && runner.IsExperimentMode && flowNext.Length > 0 ? "次：" + flowNext : "");
 
             // 追加肢の設定（2本のときは左右とも）
             int line = 0;
@@ -1258,7 +1386,14 @@ namespace ExtraLimb.UI
             Show(designLabel, experiment);
             if (!experiment) Show(participantMessage, false);
             Show(demoSection, !experiment);
-            Show(runnerSection, experiment);
+            Show(sequenceSection, experiment);
+            Show(adjustHint, experiment);
+            // 実験モードに入ったら下の欄はたたむ（流れは「次にやること」の欄で進める）。デモモードに戻したら初めの開閉に戻す
+            if (shownExperiment != experiment)
+            {
+                shownExperiment = experiment;
+                foreach (var (section, open) in foldouts) section.value = !experiment && open;
+            }
         }
 
         void RefreshDemo()
@@ -1272,6 +1407,19 @@ namespace ExtraLimb.UI
             demoStartButton.EnableInClassList(PrimaryClass, !running);
             demoAbortButton.SetEnabled(running);
             ShowText(demoMessage, runner.Message);
+            var check = runner.TrackerCheck;
+            bool checking = check.IsActive;
+            ShowText(trackerCheckLabel, checking
+                ? ConditionRunner.CheckInstruction(check.CurrentSite) + (check.Hint.Length > 0 ? "\n" + check.Hint : "") +
+                  (runner.CanSkipLeftTrackers ? "\n左のトラッカーを付けていなければ「左はなし」を押してください（左の部位らしい位置にトラッカーがなければ自動で飛ばします）" : "")
+                : "");
+            ShowText(trackerCheckList, checking ? TrackerCheckListText(check) : "");
+            Show(trackerCheckButton, !checking);
+            trackerCheckButton.SetEnabled(!running && runner.Phase != TrialPhase.Rating);
+            Show(trackerCheckSkipLeftButton, runner.CanSkipLeftTrackers);
+            Show(trackerCheckCancelButton, checking);
+            ShowText(layoutWarningLabel, session.LayoutWarning);
+            ShowText(leftLimbNoteLabel, runner.LeftLimbNote);
             if (!demoSection.value) return;
 
             var channel = session.Primary;
@@ -1300,171 +1448,452 @@ namespace ExtraLimb.UI
                     : "");
             }
             if (designLabel != null && runner.IsExperimentMode) SetText(designLabel, $"実験で使う型：{runner.DesignText()}（変えるときはデモモードで）");
-            if (trackerPlanLabel != null)
-            {
-                var first = runner.FirstTrackerSites;
-                string text = "";
-                if (runner.IsExperimentMode && runner.HasPlan && first.Count > 0)
-                {
-                    var names = new List<string>();
-                    for (int i = 0; i < first.Count; i += 2) names.Add(BodySiteNames.Kind(first[i]));
-                    var swaps = runner.TrackerSwaps;
-                    if (swaps.Count == 0)
-                    {
-                        text = $"トラッカー：{string.Join("・", names)}の左右（{first.Count}台）に付け、付けた後に「トラッカーの確認」をする" +
-                               "（どのトラッカーをどこに付けてもよい。ブロックの間の付け替えはなし）";
-                    }
-                    else
-                    {
-                        var later = new List<string>();
-                        foreach (var (_, to) in swaps)
-                            if (BodySites.IsRight(to) && !later.Contains(BodySiteNames.Kind(to))) later.Add(BodySiteNames.Kind(to));
-                        text = $"トラッカー：最初は{string.Join("・", names)}（左右）に付け、途中の休憩で{string.Join("・", later)}へ付け替える。" +
-                               "どちらも付けた後に「トラッカーの確認」をする（どのトラッカーをどこに付けてもよい）";
-                    }
-                }
-                ShowText(trackerPlanLabel, text);
-            }
-            if (checklistLabel != null) ShowText(checklistLabel, runner.IsExperimentMode ? ChecklistText() : "");
             if (bodyMessage != null) ShowText(bodyMessage, session.BodyMessage);
         }
 
-        // 準備のチェックリスト：提示順・体の寸法・トラッカーの確認（次のブロックの部位）・円
-        string ChecklistText()
+        // ---- 次にやること（実験モード、2026-12-09） ----
+
+        // 体の寸法の段階が済んだか：この参加者の提示順を作ってから（または同じ参加者IDで）「反映」を押した。
+        // 前の参加者の寸法のまま進まないよう、参加者ごとに押してもらう（アバターがなければ済みとみなす）
+        bool BodyStepDone
         {
-            var plan = runner.Plan;
-            var body = session.Body;
-            bool hasPlan = runner.HasPlan;
-            bool bodyDone = body != null && body.IsReady && body.Calibration.IsCalibrated;
-            var required = runner.RequiredTrackerSites;
-            var missing = new List<string>();
-            bool anyAbsent = false;
-            foreach (var site in required)
+            get
             {
-                if (runner.IsTrackerSiteAbsent(site)) anyAbsent = true;
-                else if (!runner.IsTrackerSiteVerified(site)) missing.Add(BodySiteNames.Japanese(site));
+                var body = session.Body;
+                if (body == null || !body.IsReady) return true;
+                var plan = runner.Plan;
+                return body.Calibration.IsCalibrated && plan != null && bodyConfirmedFor == plan.participantId;
             }
-            var kinds = new List<string>();
-            for (int i = 0; i < required.Count; i += 2) kinds.Add(BodySiteNames.Kind(required[i]));
-            string trackers = required.Count == 0 ? "トラッカーの確認：提示順を作ってから"
-                : missing.Count > 0 ? $"トラッカーの確認：まだ（{string.Join("・", missing)}）"
-                : anyAbsent ? $"トラッカーの確認：済み（{string.Join("・", kinds)}。左はトラッカーなしで右の追加肢だけ）"
-                : $"トラッカーの確認：済み（{string.Join("・", kinds)}の左右）";
-            var spec = runner.Current;
-            int block = spec != null ? spec.block : -1;
-            string ring = block >= 0 && runner.RingBlock == block ? "円：このブロックで置き直し済み（Re-center でも置き直します）" : "円：ブロックの最初の開始で置き直します（Re-center でも置き直します）";
-            string range = "";
-            if (session.UseRangeCalibration && hasPlan)
-            {
-                var site = runner.RangeSite;
-                var missingRanges = runner.MissingRangeSites(site);
-                range = !RangeRecipes.Has(site) ? ""
-                    : missingRanges.Count == 0 ? $"\n可動域：済み（{BodySiteNames.Kind(site)}{(runner.IsExperimentMode ? "の左右" : "")}）"
-                    : $"\n可動域：まだ（{string.Join("・", missingRanges.ConvertAll(BodySiteNames.Japanese))}。トラッカーの確認の後で測る）";
-            }
-            return $"準備　{(hasPlan ? "提示順：済み" : "提示順：まだ")}　{(bodyDone ? "体の寸法：済み" : "体の寸法：まだ（反映を押す）")}\n{trackers}{range}\n{ring}";
         }
 
-        void RefreshRunner()
+        // 次に行う条件の番号（準備中・課題中・評価中なら今の条件、読み込む前・終えた後・休憩中は次の条件）。なければ -1
+        int UpcomingFlowIndex()
         {
-            if (runner == null || conditionLabel == null || !runner.IsExperimentMode) return;
+            var plan = runner.Plan;
+            if (plan == null) return -1;
+            var phase = runner.Phase;
+            int current = runner.CurrentIndex;
+            int index = current >= 0 && (phase == TrialPhase.Ready || runner.IsRunning || phase == TrialPhase.Rating) ? current : current + 1;
+            return index >= 0 && index < plan.Count ? index : -1;
+        }
+
+        // 今の段階。途中のもの（トラッカーの確認・可動域・課題・評価）を先に、準備の済んでいないものを流れの順に
+        FlowStep CurrentFlowStep()
+        {
+            var phase = runner.Phase;
+            if (!runner.HasPlan) return FlowStep.Plan;
+            if (runner.TrackerCheck.IsActive) return FlowStep.TrackerChecking;
+            if (runner.IsRangeCalibrating) return FlowStep.Ranging;
+            if (phase == TrialPhase.Settle) return FlowStep.Settle;
+            if (runner.IsRunning) return FlowStep.Running;
+            if (phase == TrialPhase.Rating) return FlowStep.Rating;
+            if (phase == TrialPhase.Finished) return FlowStep.Finished;
+            if (phase == TrialPhase.Break) return FlowStep.Break;
+            if (!BodyStepDone) return FlowStep.Body;
+            if (runner.NeedsTrackerCheck) return FlowStep.TrackerCheck;
+            if (runner.Current == null || phase == TrialPhase.Idle) return FlowStep.Load;
+            if (phase == TrialPhase.Done) return FlowStep.Done;
+            if (runner.NeedsRangeCalibration) return FlowStep.Range;
+            return runner.CanStart(out _) ? FlowStep.Ready : FlowStep.Blocked;
+        }
+
+        void RefreshFlow()
+        {
+            flowNext = "";
+            if (flowCard == null || runner == null) return;
+            bool experiment = runner.IsExperimentMode;
+            Show(flowCard, experiment);
+            if (!experiment)
+            {
+                GiveBackAll();
+                return;
+            }
             var plan = runner.Plan;
             var spec = runner.Current;
-            SetText(conditionLabel, spec != null
-                ? $"条件 {spec.order + 1}/{plan.Count}（ブロック {spec.block + 1}/{plan.BlockCount}・{spec.indexInBlock + 1}/{spec.blockSize}）\n{spec.Label}"
-                : plan != null ? "条件はまだ読み込んでいません" : "参加者IDを入れて「提示順を作成」を押してください");
-            conditionLabel.EnableInClassList("el-muted", spec == null);
-
-            var preset = spec != null ? MappingPresets.Find(session.MappingPresetList, spec.mappingPresetId) : null;
-            ShowText(conditionInstruction, preset != null && preset.instruction.Length > 0 ? $"動かし方：{preset.instruction}" : "");
-
             var phase = runner.Phase;
-            ShowText(phaseLabel, RunnerPhaseText());
-            phaseLabel.EnableInClassList("el-live", runner.Segment > 0);
-            phaseLabel.EnableInClassList("el-caution", phase == TrialPhase.Rating || phase == TrialPhase.Break);
+            var step = CurrentFlowStep();
+            int upcoming = UpcomingFlowIndex();
+            var upcomingSpec = upcoming >= 0 ? plan.conditions[upcoming] : null;
+            RefreshFlowChips(step, upcoming);
+            SetText(flowMeta, plan != null ? $"{plan.participantId}　完了 {runner.DoneCount}/{plan.Count}" : "");
 
-            bool beforeOrDuring = phase == TrialPhase.Ready || runner.IsRunning;
-            bool mismatch = spec != null && !runner.IsPractice && beforeOrDuring && !runner.MatchesCurrent;
-            string recenter = mismatch ? "今の設定が条件と異なります（R で読み込み直し）"
-                : spec == null || phase != TrialPhase.Ready ? ""
-                : "Re-center は開始のときに、参加者が止まるのを待って自動で行います";
-            ShowText(recenterLabel, recenter);
-            recenterLabel.EnableInClassList("el-warn", mismatch);
-            recenterLabel.EnableInClassList("el-muted", !mismatch);
-            ShowText(layoutWarningLabel, session.LayoutWarning);
-            ShowText(leftLimbNoteLabel, runner.LeftLimbNote);
+            string headline = "", detail = "", live = "", warning = "";
+            string primaryLabel = "", primaryKey = "";
+            Action primary = null;
+            bool headlineWarn = false, detailWarn = false, rating = false;
+            bool recenter = false, practiceButton = false, redo = false, rangeBack = false, rangeAgain = false, checkAgain = false, prev = false,
+                checkCancel = false, rangeCancel = false, abort = false;
+            var borrow = new List<VisualElement>();
+            bool rangeUsed = upcomingSpec != null && session.UseRangeCalibration && RangeRecipes.Has(BodySites.OnSide(upcomingSpec.inputSite, left: false));
 
-            // トラッカーの確認
-            var check = runner.TrackerCheck;
-            bool checking = check.IsActive;
-            bool needsCheck = runner.NeedsTrackerCheck;
-            string checkText = "";
-            if (checking)
+            switch (step)
             {
-                checkText = ConditionRunner.CheckInstruction(check.CurrentSite) + (check.Hint.Length > 0 ? "\n" + check.Hint : "");
-                if (runner.CanSkipLeftTrackers)
-                    checkText += "\n左のトラッカーを付けていなければ「左はなし」を押してください（左の部位らしい位置にトラッカーがなければ自動で飛ばします）";
+                case FlowStep.Plan:
+                    headline = "参加者IDを入れて、提示順を作成";
+                    detail = "順序（ブロックの並び）は、空欄なら参加者IDから自動で決まります";
+                    borrow.Add(idRow);
+                    borrow.Add(participantMessage);
+                    primaryLabel = "提示順を作成";
+                    primary = CreatePlan;
+                    break;
+                case FlowStep.Body:
+                    headline = "身長・肩幅・手の長さを入れて、反映";
+                    detail = "手の長さは手首のしわから中指の先まで（本来の手と追加肢の手に使います）。参加者ごとに入れ直します";
+                    borrow.Add(bodyRow);
+                    borrow.Add(handRow);
+                    borrow.Add(bodyMessage);
+                    primaryLabel = "反映";
+                    primary = ApplyBodyDimensions;
+                    break;
+                case FlowStep.TrackerCheck:
+                {
+                    bool swap = upcomingSpec != null && runner.TrackerGroupOf(upcomingSpec.block) > 0;
+                    headline = swap ? "トラッカーを付け替えて、トラッカーの確認" : "トラッカーを付けて、トラッカーの確認";
+                    detail = TrackerPlanText(upcomingSpec) + "\n確認では、参加者に言われた部位だけを順に動かしてもらいます（HMD にも出ます）";
+                    primaryLabel = "トラッカーの確認を始める";
+                    primary = () => runner.StartTrackerCheck();
+                    break;
+                }
+                case FlowStep.TrackerChecking:
+                {
+                    var check = runner.TrackerCheck;
+                    string name = BodySiteNames.Japanese(check.CurrentSite);
+                    headline = $"参加者に{name}を動かしてもらう";
+                    detail = $"HMD：「{ConditionRunner.MovePrompt(check.CurrentSite)}」（{name}のトラッカーを手で軽く揺らしてもかまいません）" +
+                             (check.Hint.Length > 0 ? "\n" + check.Hint : "");
+                    live = TrackerCheckListText(check);
+                    checkCancel = true;
+                    break;
+                }
+                case FlowStep.Load:
+                    headline = upcomingSpec != null
+                        ? $"ブロック {upcomingSpec.block + 1}（{BodySiteNames.Kind(upcomingSpec.inputSite)}）の最初の条件を読み込む"
+                        : "最初の条件を読み込む";
+                    detail = "読み込むと HMD に「条件が変わります」と出ます" + (rangeUsed ? "。続けて可動域を測ります" : "");
+                    primaryLabel = "読み込む";
+                    primaryKey = "N";
+                    primary = () => runner.Next();
+                    checkAgain = true;
+                    break;
+                case FlowStep.Range:
+                    headline = $"{BodySiteNames.Kind(runner.RangeSite)}の可動域を左右とも測る";
+                    detail = "姿勢を1つずつ HMD で案内します（楽な姿勢の後、右の姿勢をすべて、続けて左の姿勢をすべて）。" +
+                             "参加者がその姿勢で止まったら記録します（B か、参加者がコントローラーのトリガーを引く）。測るまで開始できません";
+                    primaryLabel = "可動域を測る";
+                    primaryKey = "B";
+                    primary = () => runner.StartRangeCalibration();
+                    checkAgain = true;
+                    prev = runner.CurrentIndex > 0;
+                    break;
+                case FlowStep.Ranging:
+                {
+                    string text = RangeInstruction(out bool rangeWarn);
+                    int newline = text.IndexOf('\n');
+                    headline = newline >= 0 ? text.Substring(0, newline) : text;
+                    detail = newline >= 0 ? text.Substring(newline + 1) : "";
+                    bool unusable = runner.RangeRun.IsActive && runner.RangeRun.Current == null && !runner.IsMeasuringForward;
+                    if (headline.Length == 0) headline = "記録しています";
+                    headlineWarn = unusable;
+                    detailWarn = rangeWarn;
+                    live = RangeLiveText();
+                    if (!unusable)
+                    {
+                        primaryLabel = "記録";
+                        primaryKey = "B・トリガー";
+                        primary = () => runner.CaptureRangePose();
+                    }
+                    rangeBack = true;
+                    rangeCancel = true;
+                    break;
+                }
+                case FlowStep.Ready:
+                case FlowStep.Blocked:
+                {
+                    var preset = MappingPresets.Find(session.MappingPresetList, spec.mappingPresetId);
+                    string how = preset != null && preset.instruction.Length > 0 ? $"動かし方：{preset.instruction}" : "";
+                    if (step == FlowStep.Ready)
+                    {
+                        headline = "動かし方を伝えてから、開始";
+                        detail = (how.Length > 0 ? how + "\n" : "") + "開始すると、参加者が楽な姿勢で止まったところで Re-center して始まります";
+                        primaryLabel = "開始";
+                        primaryKey = "Enter";
+                        primary = () => runner.StartTrial();
+                    }
+                    else
+                    {
+                        runner.CanStart(out string reason);
+                        headline = "まだ開始できません";
+                        headlineWarn = true;
+                        detail = "・" + reason.Replace("\n", "\n・");
+                        detailWarn = true;
+                    }
+                    if (!runner.MatchesCurrent) warning = "今の設定が条件と異なります（R で読み込み直し）";
+                    // 練習は始められるときだけ（入力を追跡できていないと練習も始められない）
+                    practiceButton = step == FlowStep.Ready;
+                    redo = !runner.MatchesCurrent;
+                    rangeAgain = rangeUsed;
+                    checkAgain = true;
+                    prev = runner.CurrentIndex > 0;
+                    break;
+                }
+                case FlowStep.Settle:
+                    headline = (runner.IsPractice ? "練習：" : "") + "参加者が止まるのを待っています";
+                    detail = $"HMD で楽な姿勢で止まるよう案内しています。止まって {runner.SettleStillSeconds:F1}/{runner.SettleHoldTime:F1} 秒で始まります";
+                    recenter = true;
+                    abort = true;
+                    break;
+                case FlowStep.Running:
+                    headline = RunnerPhaseText();
+                    detail = runner.Segment == 1 ? "追加肢だけで触れます（本来の手で触れても数えません）"
+                        : runner.Segment == 2 ? "本来の手でも触れてかまいません" : "";
+                    live = reach != null && reach.IsRunning ? $"到達 {reach.Hits}" : "";
+                    abort = true;
+                    break;
+                case FlowStep.Rating:
+                {
+                    int cursor = runner.Rating.Cursor;
+                    headline = cursor >= 0 ? $"口頭評価：「{ConditionRating.ItemNames[cursor]}」（{cursor + 1}/3）" : "口頭評価";
+                    detail = "参加者に聞いて、1〜7 のキーかボタンで入れます（上の項目から順に進みます）";
+                    rating = true;
+                    redo = true;
+                    break;
+                }
+                case FlowStep.Done:
+                    headline = "次の条件へ";
+                    detail = "次の条件を読み込むと HMD に「条件が変わります」と出ます";
+                    rating = true;
+                    redo = true;
+                    primaryLabel = "次の条件へ";
+                    primaryKey = "N";
+                    primary = () => runner.Next();
+                    break;
+                case FlowStep.Break:
+                {
+                    headline = $"休憩　{Clock(runner.BreakElapsed)}";
+                    bool swap = upcomingSpec != null && spec != null && runner.TrackerGroupOf(upcomingSpec.block) != runner.TrackerGroupOf(spec.block);
+                    detail = "参加者に HMD を外してもらい、体調とこのブロックの感想を聞きます。" +
+                             (upcomingSpec != null ? $"次はブロック {upcomingSpec.block + 1}（{BodySiteNames.Kind(upcomingSpec.inputSite)}）です" : "") +
+                             (swap ? $"\n休憩の間に、トラッカーを{TrackerSitesText(runner.TrackerSitesForBlock(upcomingSpec.block))}へ付け替えます（次のブロックの前に確認します）" : "");
+                    rating = true;
+                    redo = true;
+                    primaryLabel = "次のブロックへ";
+                    primaryKey = "N";
+                    primary = () => runner.Next();
+                    break;
+                }
+                case FlowStep.Finished:
+                    headline = "すべての条件が終わりました";
+                    detail = "参加者に HMD を外してもらい、事後アンケートへ進みます";
+                    rating = true;
+                    break;
             }
-            else if (needsCheck)
+
+            // 終えた条件の評価：ふだんは値だけを出し、「評価を直す」で 1〜7 のボタンを開く
+            bool finishedRating = rating && step != FlowStep.Rating && runner.StatusOf(runner.CurrentIndex) == ConditionStatus.Done;
+            if (ratingEditFor != (step, runner.CurrentIndex))
             {
-                var required = runner.RequiredTrackerSites;
-                var kinds = new List<string>();
-                for (int i = 0; i < required.Count; i += 2) kinds.Add(BodySiteNames.Kind(required[i]));
-                int upcomingBlock = spec == null ? -1
-                    : phase == TrialPhase.Ready || runner.CurrentIndex + 1 >= plan.Count ? spec.block
-                    : plan.conditions[runner.CurrentIndex + 1].block;
-                bool later = upcomingBlock >= 0 && runner.TrackerGroupOf(upcomingBlock) > 0;
-                checkText = $"トラッカーを{string.Join("・", kinds)}の左右に{(later ? "付け替えて" : "付けて")}から、確認してください（どのトラッカーをどこに付けてもかまいません" +
-                            (runner.IsExperimentMode ? "）" : "。左のトラッカーがなければ右だけでもかまいません）");
+                ratingEditFor = (step, runner.CurrentIndex);
+                ratingEditOpen = false;
             }
-            ShowText(trackerCheckLabel, checkText);
-            ShowText(trackerCheckList, checking || check.IsComplete && needsCheck ? TrackerCheckListText(check) : "");
-            Show(trackerCheckButton, !checking && (needsCheck || phase == TrialPhase.Ready || phase == TrialPhase.Break || phase == TrialPhase.Done || phase == TrialPhase.Idle));
-            trackerCheckButton.SetEnabled(!runner.IsRunning && phase != TrialPhase.Rating);
-            SetText(trackerCheckButton, needsCheck ? "トラッカーの確認を始める" : "トラッカーの確認をやり直す");
-            Show(trackerCheckSkipLeftButton, runner.CanSkipLeftTrackers);
-            Show(trackerCheckCancelButton, checking);
+            if (finishedRating)
+            {
+                var values = runner.Rating;
+                var parts = new List<string>();
+                for (int item = 0; item < ratingLabels.Length; item++)
+                    parts.Add($"{ConditionRating.ItemNames[item]} {(values[item] > 0 ? values[item].ToString(CultureInfo.InvariantCulture) : "—")}");
+                detail += (detail.Length > 0 ? "\n" : "") + $"条件 {runner.CurrentIndex + 1} の評価：" + string.Join("・", parts);
+            }
 
-            // 始められない理由（準備中だけ）
-            string blocked = "";
-            bool canStart = phase == TrialPhase.Ready && runner.CanStart(out blocked);
-            ShowText(startBlockedLabel, phase == TrialPhase.Ready && !canStart ? "始められません：" + blocked.Replace("\n", "\n・") : "");
+            // 読み込んでいる条件（練習中は練習）
+            bool showCondition = spec != null && (step == FlowStep.Range || step == FlowStep.Ranging || step == FlowStep.Ready || step == FlowStep.Blocked
+                                                  || step == FlowStep.Settle || step == FlowStep.Running || step == FlowStep.Rating || step == FlowStep.Done);
+            ShowText(flowCondition, runner.IsPractice ? "練習（条件に数えない。今の設定のまま）"
+                : showCondition ? $"条件 {spec.order + 1}/{plan.Count}（ブロック {spec.block + 1}/{plan.BlockCount}・{spec.indexInBlock + 1}/{spec.blockSize}）　{spec.Label}"
+                : "");
+            ShowText(flowHeadline, headline);
+            flowHeadline.EnableInClassList("el-flow__headline--warn", headlineWarn);
+            ShowText(flowDetail, detail);
+            flowDetail.EnableInClassList("el-warn", detailWarn);
+            ShowText(flowLive, live);
+            string layout = session.LayoutWarning ?? "";
+            if (layout.Length > 0) warning = warning.Length > 0 ? warning + "\n" + layout : layout;
+            ShowText(flowWarning, warning);
+            ShowText(flowMessage, runner.Message);
 
-            bool running = runner.IsRunning;
-            prevButton.SetEnabled(runner.HasPlan && !running && runner.CurrentIndex > 0);
-            nextButton.SetEnabled(runner.HasPlan && !running && runner.CurrentIndex + 1 < plan.Count);
-            startButton.SetEnabled(canStart);
-            abortButton.SetEnabled(running || phase == TrialPhase.Rating);
-            redoButton.SetEnabled(spec != null && !running);
-            practiceButton.SetEnabled(!running && phase != TrialPhase.Rating);
+            // その段階で使う入力欄をこの欄へ移す（使い終わったら元の欄へ戻す）
+            foreach (var element in new List<VisualElement>(borrowed.Keys))
+                if (!borrow.Contains(element)) GiveBack(element);
+            foreach (var element in borrow) Borrow(element);
+            Show(createPlanButton, !borrowed.ContainsKey(idRow));
+            Show(bodyApplyButton, !borrowed.ContainsKey(handRow));
 
-            // 次に押すボタンだけを塗る（トラッカーの確認 → 開始、終わったら次へ）
-            Button primary = null;
-            if (phase == TrialPhase.Ready && canStart) primary = startButton;
-            else if (!running && phase != TrialPhase.Rating && phase != TrialPhase.Finished && runner.HasPlan
-                     && (spec == null || phase == TrialPhase.Done || phase == TrialPhase.Break) && runner.CurrentIndex + 1 < plan.Count) primary = nextButton;
-            if (needsCheck && !checking) primary = trackerCheckButton;
-            // 可動域を測るまでは、可動域の欄の「可動域を測る」を塗る（ここのボタンは塗らない）
-            else if (phase == TrialPhase.Ready && (runner.NeedsRangeCalibration || runner.IsRangeCalibrating)) primary = null;
-            foreach (var button in new[] { recenterButton, startButton, nextButton, trackerCheckButton }) button.EnableInClassList(PrimaryClass, button == primary);
-            createPlanButton?.EnableInClassList(PrimaryClass, !runner.HasPlan);
-
-            var rating = runner.Rating;
-            int cursor = phase == TrialPhase.Rating ? rating.Cursor : -1;
+            // 口頭評価（評価の入力中と、終えた条件の評価を直せる間）
             bool editable = phase == TrialPhase.Rating || ((phase == TrialPhase.Done || phase == TrialPhase.Break || phase == TrialPhase.Finished)
                                                            && runner.StatusOf(runner.CurrentIndex) == ConditionStatus.Done);
-            for (int item = 0; item < ratingLabels.Length; item++)
+            bool showRating = rating && editable && (step == FlowStep.Rating || ratingEditOpen);
+            Show(ratingBox, showRating);
+            Show(flowRatingEditButton, finishedRating);
+            SetText(flowRatingEditButton, ratingEditOpen ? "評価を閉じる" : "評価を直す");
+            if (showRating)
             {
-                ratingLabels[item].EnableInClassList("el-current", item == cursor);
-                for (int value = ConditionRating.Min; value <= ConditionRating.Max; value++)
+                var values = runner.Rating;
+                int cursor = phase == TrialPhase.Rating ? values.Cursor : -1;
+                for (int item = 0; item < ratingLabels.Length; item++)
                 {
-                    var button = ratingButtons[item, value - 1];
-                    button.EnableInClassList(SelectedClass, rating[item] == value);
-                    button.SetEnabled(editable);
+                    ratingLabels[item].EnableInClassList("el-current", item == cursor);
+                    for (int value = ConditionRating.Min; value <= ConditionRating.Max; value++)
+                        ratingButtons[item, value - 1].EnableInClassList(SelectedClass, values[item] == value);
                 }
             }
-            ShowText(runnerMessage, runner.Message);
-            RefreshSequenceList();
+
+            // 押すボタン（1つ）と、脇のボタン
+            flowPrimaryAction = primary;
+            Show(flowPrimary, primary != null);
+            if (primary != null) SetText(flowPrimary, primaryKey.Length > 0 ? Key(primaryLabel, primaryKey) : primaryLabel);
+            Show(flowRecenterButton, recenter);
+            Show(flowPracticeButton, practiceButton);
+            Show(flowRedoButton, redo);
+            Show(flowRangeBackButton, rangeBack);
+            if (rangeBack)
+            {
+                var run = runner.RangeRun;
+                flowRangeBackButton.SetEnabled(runner.IsMeasuringForward ? runner.ForwardStep > 0 : run.IsActive && (run.Index > 0 || runner.SeparateForwardPoseCount > 0));
+            }
+            Show(flowRangeAgainButton, rangeAgain);
+            Show(flowCheckAgainButton, checkAgain);
+            Show(flowPrevButton, prev);
+            Show(flowCheckCancelButton, checkCancel);
+            Show(flowRangeCancelButton, rangeCancel);
+            Show(flowAbortButton, abort);
+            Show(flowSecondary, recenter || practiceButton || redo || rangeBack || rangeAgain || checkAgain || prev || checkCancel || rangeCancel || abort || finishedRating);
+
+            // 左上の表示に出す「次：…」（課題の途中と評価の入力中は、左上に段階が大きく出るので出さない）
+            // 休憩は左上に「休憩」と経過時間が大きく出るので、押すボタンを出す
+            flowNext = step == FlowStep.Settle || step == FlowStep.Running || step == FlowStep.Rating ? ""
+                : step == FlowStep.Break ? $"{primaryLabel}（{primaryKey}）"
+                : headline + (primaryKey.Length > 0 ? $"（{primaryKey}）" : "");
+        }
+
+        // 流れの札の状態：済み（✓を付けて灰色に塗る）・今（色を塗る）・まだ（枠だけ）・中止した条件（琥珀の枠）
+        void RefreshFlowChips(FlowStep step, int upcoming)
+        {
+            var plan = runner.Plan;
+            if (!chipsBuilt || plan != chipsPlan) BuildFlowChips(plan);
+            var spec = runner.Current;
+            int upcomingBlock = upcoming >= 0 ? plan.conditions[upcoming].block : spec != null ? spec.block : -1;
+            bool checking = step == FlowStep.TrackerCheck || step == FlowStep.TrackerChecking;
+            bool ranging = step == FlowStep.Range || step == FlowStep.Ranging;
+            // 読み込む段階で、そのブロックの可動域がまだなら、可動域の札を「今」にする（読み込んだら続けて測る）
+            if (step == FlowStep.Load && upcomingBlock >= 0 && session.UseRangeCalibration)
+            {
+                var blockSite = BodySites.OnSide(runner.BlockSite(upcomingBlock), left: false);
+                if (RangeRecipes.Has(blockSite) && runner.MissingRangeSites(blockSite).Count > 0) ranging = true;
+            }
+            bool onCondition = step == FlowStep.Load || step == FlowStep.Ready || step == FlowStep.Blocked || step == FlowStep.Settle
+                               || step == FlowStep.Running || step == FlowStep.Rating || step == FlowStep.Done;
+            foreach (var (chip, kind, index, text) in flowChips)
+            {
+                bool done = false, now = false, aborted = false;
+                switch (kind)
+                {
+                    case FlowChip.Plan:
+                        done = runner.HasPlan;
+                        now = step == FlowStep.Plan;
+                        break;
+                    case FlowChip.Body:
+                        done = runner.HasPlan && BodyStepDone;
+                        now = step == FlowStep.Body;
+                        break;
+                    case FlowChip.Trackers:
+                        done = plan != null && TrackersVerified(index);
+                        now = checking && upcomingBlock >= 0 && runner.TrackerGroupOf(upcomingBlock) == runner.TrackerGroupOf(index);
+                        break;
+                    case FlowChip.Range:
+                        done = plan != null && runner.MissingRangeSites(runner.BlockSite(index)).Count == 0;
+                        now = ranging && upcomingBlock == index;
+                        break;
+                    case FlowChip.Condition:
+                    {
+                        var status = runner.StatusOf(index);
+                        now = onCondition && !runner.IsPractice && index == upcoming && !(step == FlowStep.Load && ranging);
+                        done = status == ConditionStatus.Done && !now;
+                        aborted = status == ConditionStatus.Aborted && !now;
+                        break;
+                    }
+                    case FlowChip.Break:
+                        now = step == FlowStep.Break && spec != null && spec.block == index;
+                        done = spec != null && spec.block > index;
+                        break;
+                }
+                SetText(chip, done && !now ? "✓" + text : text);
+                chip.EnableInClassList("el-chip--done", done && !now);
+                chip.EnableInClassList("el-chip--current", now);
+                chip.EnableInClassList("el-chip--aborted", aborted);
+            }
+        }
+
+        // そのブロックのトラッカーを、この参加者で確認したか
+        bool TrackersVerified(int block)
+        {
+            var sites = runner.TrackerSitesForBlock(block);
+            if (sites.Count == 0) return false;
+            foreach (var site in sites)
+                if (!runner.IsTrackerSiteVerified(site)) return false;
+            return true;
+        }
+
+        // 付けておくトラッカーの説明（例：肩・膝・足首の左右（6台）。どのトラッカーをどこに付けてもかまいません）
+        string TrackerPlanText(ConditionSpec upcomingSpec)
+        {
+            var sites = upcomingSpec != null ? runner.TrackerSitesForBlock(upcomingSpec.block) : runner.RequiredTrackerSites;
+            string text = $"{TrackerSitesText(sites)}（{sites.Count}台）。どのトラッカーをどこに付けてもかまいません";
+            if (runner.TrackerSwaps.Count > 0 && (upcomingSpec == null || runner.TrackerGroupOf(upcomingSpec.block) == 0))
+                text += "（途中の休憩で付け替えます）";
+            return text;
+        }
+
+        // 部位の左右の一覧（例：肩・膝・足首の左右）
+        static string TrackerSitesText(IReadOnlyList<BodySite> sites)
+        {
+            var kinds = new List<string>();
+            foreach (var site in sites)
+            {
+                string kind = BodySiteNames.Kind(site);
+                if (!kinds.Contains(kind)) kinds.Add(kind);
+            }
+            return string.Join("・", kinds) + "の左右";
+        }
+
+        // 入力欄を「次にやること」の欄へ移す（元の場所には目印を置き、GiveBack で戻す）
+        void Borrow(VisualElement element)
+        {
+            if (element == null || element.parent == flowInputs) return;
+            if (!borrowed.ContainsKey(element) && element.parent != null)
+            {
+                var marker = new VisualElement { pickingMode = PickingMode.Ignore };
+                marker.style.display = DisplayStyle.None;
+                element.parent.Insert(element.parent.IndexOf(element), marker);
+                borrowed[element] = marker;
+            }
+            flowInputs.Add(element);
+        }
+
+        void GiveBack(VisualElement element)
+        {
+            if (element == null || !borrowed.TryGetValue(element, out var marker)) return;
+            borrowed.Remove(element);
+            var home = marker.parent;
+            if (home == null) return;
+            home.Insert(home.IndexOf(marker), element);
+            marker.RemoveFromHierarchy();
+        }
+
+        void GiveBackAll()
+        {
+            if (borrowed.Count > 0)
+                foreach (var element in new List<VisualElement>(borrowed.Keys)) GiveBack(element);
+            Show(createPlanButton, true);
+            Show(bodyApplyButton, true);
         }
 
         void RefreshSequenceList()
@@ -1520,6 +1949,7 @@ namespace ExtraLimb.UI
             bool measurable = RangeRecipes.Has(site);
             var range = measurable ? session.RangeOf(site) : null;
             var leftRange = measurable && session.HasOwnRange(BodySites.Mirror(site)) ? session.RangeOf(BodySites.Mirror(site)) : null;
+            Show(rangeButtonRow, !runner.IsExperimentMode);
             Show(rangeStartButton, !active);
             rangeStartButton.SetEnabled(!busy && measurable);
             SetText(rangeStartButton, range != null && runner.MissingRangeSites(site).Count == 0 ? "可動域を測り直す" : "可動域を測る");
@@ -1545,82 +1975,13 @@ namespace ExtraLimb.UI
             }
             SetText(rangeStatusLabel, parts.Count > 0 ? "測った部位：" + string.Join("　", parts) : "測る部位がありません");
 
-            // 今の姿勢の案内
-            string instruction = "";
-            if (active)
-            {
-                // 姿勢の番号は、始めに別に測る前の向き（すねの振りの2つ。肩など）から数える。足首・膝は可動域の姿勢で兼ねる
-                int offset = runner.SeparateForwardPoseCount;
-                var mappingChannel = session.Primary;
-                int rangeCount = run.IsActive ? run.Count : mappingChannel != null ? RangeStepCount(site, mappingChannel.Config.axisMapping) : 0;
-                int total = offset + rangeCount;
-                string siteName = BodySiteNames.Japanese(site);
-                if (measuringForward)
-                {
-                    int step = runner.ForwardStep;
-                    instruction = $"{siteName}　姿勢 {step + 1}/{total}：前の向き（すねの振り）・{ConditionRunner.ForwardPoseNames[step]}\n" +
-                                  $"HMD：{runner.ForwardPrompt}\n参加者がその姿勢で止まったら B かコントローラーのトリガー" +
-                                  (runner.ForwardError.Length > 0
-                                      ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
-                                      : "");
-                }
-                else
-                {
-                    var pose = run.Current;
-                    if (pose != null)
-                    {
-                        var role = runner.RangeSharesForward ? pose.forwardRole : ForwardPoseRole.None;
-                        string forwardNote = role == ForwardPoseRole.Bent ? "\n前の向き：ここで足首の位置も覚えます（膝を曲げて座る）"
-                            : role == ForwardPoseRole.Extended ? "\n前の向き：ここで前の向きを求めてから、可動域を記録します（膝を伸ばす）"
-                            : "";
-                        string poseName = run.BothSides ? RangeRecipes.NameFor(pose, run.CurrentSide) : pose.name;
-                        instruction = $"{siteName}　姿勢 {offset + run.Index + 1}/{total}：{poseName}\n" +
-                                      $"HMD：{runner.CurrentRangePrompt.Replace("\n", "")}\n" +
-                                      (pose.neutral ? "参加者が楽な姿勢で止まったら B かコントローラーのトリガー（ここで Re-center します。課題の始めもこの姿勢です）"
-                                                    : "参加者がその姿勢で止まったら B かコントローラーのトリガー") +
-                                      forwardNote +
-                                      (role == ForwardPoseRole.Extended && runner.ForwardError.Length > 0
-                                          ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
-                                          : "");
-                    }
-                    else if (runner.RangeError.Length > 0)
-                    {
-                        instruction = $"可動域を使えません。「1つ戻る」で測り直してください：\n・{runner.RangeError.Replace("\n", "\n・")}";
-                    }
-                }
-            }
-            else if (runner.NeedsRangeCalibration)
-            {
-                string siteName = BodySiteNames.Japanese(site);
-                instruction = runner.NeedsTrackerCheck ? $"トラッカーの確認の後で、{siteName}の可動域を測ってください（測るまで開始できません）"
-                    : !loaded ? $"次の条件を読み込んでから（PgDn）、{siteName}の可動域を測ってください（測るまで開始できません）"
-                    : $"{siteName}の可動域をまだ測っていません。「可動域を測る」を押してください（測るまで開始できません）";
-            }
-            else if (!measurable && site != BodySite.Unknown)
-            {
-                instruction = $"{BodySiteNames.Japanese(site)}は可動域を測りません（今の共通のゲインのまま）";
-            }
-            ShowText(rangeInstructionLabel, instruction);
-            bool forwardFailed = runner.ForwardError.Length > 0 &&
-                                 (measuringForward || (runner.RangeSharesForward && run.Current != null && run.Current.forwardRole == ForwardPoseRole.Extended));
-            rangeInstructionLabel.EnableInClassList("el-warn", forwardFailed || (active && !measuringForward && run.Current == null));
-
-            // 測っている間：今測っている側の入力の、手先の軸の値（その追加肢のマッピングの型を通した u）。両側の姿勢では右
+            // 今の姿勢の案内と今の値（実験モードでは「次にやること」の欄に出す）
+            bool demoRange = !runner.IsExperimentMode;
+            bool rangeWarn = false;
+            ShowText(rangeInstructionLabel, demoRange ? RangeInstruction(out rangeWarn) : "");
+            rangeInstructionLabel.EnableInClassList("el-warn", demoRange && rangeWarn);
+            ShowText(rangeLiveLabel, demoRange ? RangeLiveText() : "");
             var primary = session.Primary;
-            LimbChannel liveChannel = primary;
-            if (run.IsActive && run.BothSides && run.CurrentSide == RangeSide.Left)
-                foreach (var channel in session.Channels)
-                    if (channel.Side == LimbSide.Left && channel.Active) liveChannel = channel;
-            string live = "";
-            if (run.IsActive && liveChannel != null)
-            {
-                var u = liveChannel.Pipeline.LastDisplacement * 100f;
-                live = liveChannel.IsInputValid
-                    ? string.Format(CultureInfo.InvariantCulture, "今の入力（{3}、手先の軸、楽な姿勢から）：左右 {0:+0.0;-0.0;0.0}　上下 {1:+0.0;-0.0;0.0}　前後 {2:+0.0;-0.0;0.0} cm",
-                        u.x, u.y, u.z, liveChannel.Label)
-                    : $"{liveChannel.Label}の追加肢の入力を追跡できていません：{liveChannel.StatusMessage}";
-            }
-            ShowText(rangeLiveLabel, live);
 
             // 測った可動域（その追加肢の型で）と、今のゲイン
             string axesText = "";
@@ -1659,6 +2020,97 @@ namespace ExtraLimb.UI
             foreach (var channel in session.Channels)
                 if (channel.Active && channel.GainWarnings.Length > 0) warn = true;
             rangeGainsLabel.EnableInClassList("el-warn", warn);
+        }
+
+        // 可動域の今の姿勢の案内（測っていなければ、測る前の案内）。1行目は「部位　姿勢 n/全体：姿勢の名前」。
+        // warn は、前の向きを測れない・可動域を使えないとき
+        string RangeInstruction(out bool warn)
+        {
+            var run = runner.RangeRun;
+            bool active = runner.IsRangeCalibrating;
+            bool measuringForward = runner.IsMeasuringForward;
+            var site = runner.RangeSite;
+            bool measurable = RangeRecipes.Has(site);
+            bool loaded = !runner.IsExperimentMode || runner.Phase == TrialPhase.Ready;
+            string instruction = "";
+            if (active)
+            {
+                // 姿勢の番号は、始めに別に測る前の向き（すねの振りの2つ。肩など）から数える。足首・膝は可動域の姿勢で兼ねる
+                int offset = runner.SeparateForwardPoseCount;
+                var mappingChannel = session.Primary;
+                int rangeCount = run.IsActive ? run.Count : mappingChannel != null ? RangeStepCount(site, mappingChannel.Config.axisMapping) : 0;
+                int total = offset + rangeCount;
+                string siteName = runner.IsExperimentMode || session.TwoLimbs ? BodySiteNames.Kind(site) : BodySiteNames.Japanese(site);
+                if (measuringForward)
+                {
+                    int step = runner.ForwardStep;
+                    instruction = $"{siteName}　姿勢 {step + 1}/{total}：前の向き（すねの振り）・{ConditionRunner.ForwardPoseNames[step]}\n" +
+                                  $"HMD：{runner.ForwardPrompt}\n参加者がその姿勢で止まったら B かコントローラーのトリガー" +
+                                  (runner.ForwardError.Length > 0
+                                      ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
+                                      : "");
+                }
+                else
+                {
+                    var pose = run.Current;
+                    if (pose != null)
+                    {
+                        var role = runner.RangeSharesForward ? pose.forwardRole : ForwardPoseRole.None;
+                        string forwardNote = role == ForwardPoseRole.Bent ? "\n前の向き：ここで足首の位置も覚えます（膝を曲げて座る）"
+                            : role == ForwardPoseRole.Extended ? "\n前の向き：ここで前の向きを求めてから、可動域を記録します（膝を伸ばす）"
+                            : "";
+                        string poseName = run.BothSides ? RangeRecipes.NameFor(pose, run.CurrentSide) : pose.name;
+                        instruction = $"{siteName}　姿勢 {offset + run.Index + 1}/{total}：{poseName}\n" +
+                                      $"HMD：{runner.CurrentRangePrompt.Replace("\n", "")}\n" +
+                                      (pose.neutral ? "参加者が楽な姿勢で止まったら B かコントローラーのトリガー（ここで Re-center します。課題の始めもこの姿勢です）"
+                                                    : "参加者がその姿勢で止まったら B かコントローラーのトリガー") +
+                                      forwardNote +
+                                      (role == ForwardPoseRole.Extended && runner.ForwardError.Length > 0
+                                          ? $"\n前の向きを測れません。もう一度伸ばしてもらって記録してください（膝を曲げるところからは「1つ戻る」）：\n・{runner.ForwardError.Replace("\n", "\n・")}"
+                                          : "");
+                    }
+                    else if (runner.RangeError.Length > 0)
+                    {
+                        instruction = $"可動域を使えません。「1つ戻る」で測り直してください：\n・{runner.RangeError.Replace("\n", "\n・")}";
+                    }
+                }
+            }
+            else if (runner.NeedsRangeCalibration)
+            {
+                string siteName = BodySiteNames.Japanese(site);
+                instruction = runner.NeedsTrackerCheck ? $"トラッカーの確認の後で、{siteName}の可動域を測ってください（測るまで開始できません）"
+                    : !loaded ? $"次の条件を読み込んでから（N）、{siteName}の可動域を測ってください（測るまで開始できません）"
+                    : $"{siteName}の可動域をまだ測っていません。「可動域を測る」を押してください（測るまで開始できません）";
+            }
+            else if (!measurable && site != BodySite.Unknown)
+            {
+                instruction = $"{BodySiteNames.Japanese(site)}は可動域を測りません（今の共通のゲインのまま）";
+            }
+            bool forwardFailed = runner.ForwardError.Length > 0 &&
+                                 (measuringForward || (runner.RangeSharesForward && run.Current != null && run.Current.forwardRole == ForwardPoseRole.Extended));
+            warn = forwardFailed || (active && !measuringForward && run.Current == null);
+            return instruction;
+        }
+
+        // 測っている間：今測っている側の入力の、手先の軸の値（その追加肢のマッピングの型を通した u）。両側の姿勢では右
+        string RangeLiveText()
+        {
+            var run = runner.RangeRun;
+            var primary = session.Primary;
+            LimbChannel liveChannel = primary;
+            if (run.IsActive && run.BothSides && run.CurrentSide == RangeSide.Left)
+                foreach (var channel in session.Channels)
+                    if (channel.Side == LimbSide.Left && channel.Active) liveChannel = channel;
+            string live = "";
+            if (run.IsActive && liveChannel != null)
+            {
+                var u = liveChannel.Pipeline.LastDisplacement * 100f;
+                live = liveChannel.IsInputValid
+                    ? string.Format(CultureInfo.InvariantCulture, "今の入力（{3}、手先の軸、楽な姿勢から）：左右 {0:+0.0;-0.0;0.0}　上下 {1:+0.0;-0.0;0.0}　前後 {2:+0.0;-0.0;0.0} cm",
+                        u.x, u.y, u.z, liveChannel.Label)
+                    : $"{liveChannel.Label}の追加肢の入力を追跡できていません：{liveChannel.StatusMessage}";
+            }
+            return live;
         }
 
         void RefreshReach()

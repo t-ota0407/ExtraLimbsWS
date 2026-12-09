@@ -161,6 +161,7 @@
 }
 
 .el-panel__header {
+    flex-shrink: 0;
     flex-direction: row;
     justify-content: space-between;
     align-items: center;
@@ -825,4 +826,158 @@
     border-color: var(--live);
     color: var(--live-tint-text);
     -unity-font-style: bold;
+}
+
+/* ---- 次にやること（実験モード。見出しの下に固定し、下の欄をスクロールしても動かない。2026-12-09） ---- */
+
+.el-flow {
+    flex-shrink: 0;
+    margin: 10px 12px 8px 12px;
+    padding: 10px 12px 12px 12px;
+    background-color: var(--surface);
+    border-width: 1px;
+    border-color: var(--line-strong);
+    border-radius: 8px;
+}
+
+.el-flow__top {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+}
+
+.el-flow .el-flow__title {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-2);
+    -unity-font-style: bold;
+}
+
+.el-flow .el-flow__meta {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-3);
+}
+
+/* 流れの札：準備・ブロックごとの段階。済み＝✓と灰色、今＝色を塗る、まだ＝枠だけ、中止した条件＝琥珀の枠 */
+.el-flow__progress {
+    margin: 2px 0 8px 0;
+    padding-bottom: 8px;
+    border-bottom-width: 1px;
+    border-color: var(--line);
+}
+
+.el-flow__chips {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 1px 0;
+}
+
+.el-flow__chips-label {
+    width: 96px;
+    margin: 0;
+    padding: 0;
+    font-size: 11px;
+    color: var(--text-3);
+}
+
+.el-chip {
+    height: 19px;
+    margin: 1px 4px 1px 0;
+    padding: 0 6px;
+    -unity-text-align: middle-center;
+    border-width: 1px;
+    border-color: var(--line-strong);
+    border-radius: 4px;
+    font-size: 11px;
+    color: var(--text-3);
+}
+
+.el-chip--done {
+    background-color: var(--control);
+    border-color: transparent;
+    color: var(--text-2);
+}
+
+.el-chip--current {
+    background-color: var(--live);
+    border-color: var(--live);
+    color: var(--live-ink);
+    -unity-font-style: bold;
+}
+
+.el-chip--aborted {
+    border-color: var(--caution);
+    color: var(--caution);
+}
+
+.el-flow .el-flow__condition {
+    font-size: 12px;
+    color: var(--text-2);
+}
+
+.el-flow .el-flow__headline {
+    margin: 2px 0 4px 0;
+    font-size: 17px;
+    -unity-font-style: bold;
+    color: var(--text);
+}
+
+.el-flow .el-flow__headline--warn {
+    color: var(--danger-soft);
+}
+
+.el-flow .el-flow__detail {
+    font-size: 13px;
+    color: var(--text-2);
+}
+
+.el-flow .el-flow__detail.el-warn {
+    color: var(--danger-soft);
+}
+
+.el-flow .el-flow__live {
+    font-size: 12px;
+    color: var(--live);
+}
+
+.el-flow__inputs {
+    margin-top: 4px;
+}
+
+.el-flow__rating {
+    margin-top: 2px;
+}
+
+.el-button.el-flow__primary {
+    min-height: 40px;
+    margin: 8px 0 0 0;
+    font-size: 15px;
+}
+
+.el-flow__secondary {
+    flex-wrap: wrap;
+    margin-top: 6px;
+}
+
+.el-flow__secondary > .el-button {
+    min-height: 26px;
+    margin: 0 6px 4px 0;
+    font-size: 12px;
+}
+
+/* 「次にやること」の下の欄（調整・確認）の説明 */
+.el-panel .el-adjust-hint {
+    margin: 10px 0 2px 0;
+    font-size: 11px;
+    color: var(--text-3);
+}
+
+/* 左上の表示の「次：…」（パネルを隠していても次にやることが分かる） */
+.el-banner__next {
+    margin-top: 4px;
+    font-size: 15px;
+    color: var(--live);
 }

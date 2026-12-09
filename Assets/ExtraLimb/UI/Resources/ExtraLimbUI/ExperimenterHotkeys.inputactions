@@ -622,6 +622,28 @@
                 },
                 {
                     "name": "",
+                    "id": "2d1fd31b-a2af-4c9b-b80c-f7bb3c0cc643",
+                    "path": "<Keyboard>/n",
+                    "interactions": "",
+                    "processors": "",
+                    "groups": "",
+                    "action": "NextCondition",
+                    "isComposite": false,
+                    "isPartOfComposite": false
+                },
+                {
+                    "name": "",
+                    "id": "f42493b6-5c5d-4e1c-9bab-61fbfa844262",
+                    "path": "<Keyboard>/backspace",
+                    "interactions": "",
+                    "processors": "",
+                    "groups": "",
+                    "action": "PrevCondition",
+                    "isComposite": false,
+                    "isPartOfComposite": false
+                },
+                {
+                    "name": "",
                     "id": "997e7b74-b5e4-4342-8ba6-182928e0311f",
                     "path": "<Keyboard>/pageDown",
                     "interactions": "",
